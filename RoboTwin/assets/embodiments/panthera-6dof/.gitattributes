@@ -1,0 +1,2 @@
+# Store all Panthera assets directly in Git, including nested meshes.
+* -filter !diff !merge -text
