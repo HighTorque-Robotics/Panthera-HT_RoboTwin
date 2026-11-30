@@ -130,6 +130,8 @@ def replace_placeholders_unseen(instruction: str, episode_params: Dict[str, str]
 
 def load_task_instructions(task_name: str) -> Dict[str, Any]:
     """Load the task instructions from the JSON file."""
+    if task_name == "move_pillbottle_pad_enhanced":
+        task_name = "move_pillbottle_pad"
     file_path = os.path.join(parent_directory, f"../task_instruction/{task_name}.json")
     with open(file_path, "r") as f:
         task_data = json.load(f)
