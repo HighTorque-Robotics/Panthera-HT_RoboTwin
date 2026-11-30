@@ -1,0 +1,45 @@
+# Panthera collection for pick_fruit_color_plate.
+# Seven fruits and three coloured plates start at random tabletop positions.
+# Each instruction names one fruit and one destination plate colour.  Run as
+# `pick_fruit_color_plate_panthera` for two arms, or use
+# `pick_fruit_color_plate_panthera_single` to derive the centered single-arm setup.
+# render_denoiser is optix because OIDN deadlocked SAPIEN's render thread on this host.
+render_freq: 0
+render_spp: 32
+render_path_depth: 8
+render_denoiser: optix
+episode_num: 21  # One complete block of 7 fruits x 3 plate colors.
+balance_collection_targets: true
+use_seed: false
+save_freq: 15
+embodiment: [panthera-6dof, panthera-6dof, 0.60]
+language_num: 50
+domain_randomization:
+  random_background: true
+  cluttered_table: false
+  clean_background_rate: 0.3
+  random_head_camera_dis: 0.02
+  random_table_height: 0
+  random_light: true
+  crazy_random_light_rate: 0.05
+camera:
+  head_camera_type: D435_RGB_720p_FOV50
+  wrist_camera_type: D405
+  collect_head_camera: true
+  collect_wrist_camera: true
+data_type:
+  rgb: true
+  third_view: false
+  depth: false
+  pointcloud: false
+  observer: false
+  endpose: true
+  qpos: true
+  mesh_segmentation: false
+  actor_segmentation: false
+pcd_down_sample_num: 1024
+pcd_crop: true
+save_path: ./data
+clear_cache_freq: 1
+collect_data: true
+eval_video_log: true

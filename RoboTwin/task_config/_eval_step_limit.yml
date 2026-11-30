@@ -19,6 +19,8 @@ pick_diverse_bottles: 400
 pick_dual_bottles: 400
 place_a2b_left: 400
 place_a2b_right: 400
+place_a2b_quad: 400
+pick_fruit_color_plate: 600
 place_bread_basket: 700
 place_bread_skillet: 500
 place_can_basket: 700
