@@ -1,0 +1,14 @@
+policy_name: fastwam_panthera
+task_name: move_pillbottle_pad
+task_config: move_pillbottle_pad_panthera_single_dr_eval
+ckpt_setting: fastwam_panthera_20000
+seed: 0
+inference_seed: 0
+instruction_type: unseen
+host: 127.0.0.1
+port: 18825
+action_steps: 10
+test_num: 30
+physics_validation: true
+eval_video_log: true
+rtc_prefix_len: 0

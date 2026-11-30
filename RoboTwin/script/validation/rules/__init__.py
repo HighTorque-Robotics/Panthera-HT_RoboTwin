@@ -8,6 +8,7 @@ from .stack_bowls_three import StackBowlsThreeRule
 RULES = {
     "blocks_ranking_rgb": BlocksRankingRGBRule,
     "move_pillbottle_pad": MovePillbottlePadRule,
+    "move_pillbottle_pad_enhanced": MovePillbottlePadRule,
     "stack_bowls_three": StackBowlsThreeRule,
 }
 
