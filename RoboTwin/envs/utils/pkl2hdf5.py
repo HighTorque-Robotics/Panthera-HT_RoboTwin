@@ -12,7 +12,10 @@ def images_encoding(imgs):
     padded_data = []
     max_len = 0
     for i in range(len(imgs)):
-        success, encoded_image = cv2.imencode(".jpg", imgs[i])
+        # SAPIEN emits RGB, whereas OpenCV JPEG encoding expects BGR.
+        success, encoded_image = cv2.imencode(".jpg", cv2.cvtColor(imgs[i], cv2.COLOR_RGB2BGR))
+        if not success:
+            raise ValueError("Failed to encode RGB frame as JPEG")
         jpeg_data = encoded_image.tobytes()
         encode_data.append(jpeg_data)
         max_len = max(max_len, len(jpeg_data))
@@ -63,7 +66,9 @@ def create_hdf5_from_dict(hdf5_group, data_dict):
             value = np.array(value)
             if "rgb" in key:
                 encode_data, max_len = images_encoding(value)
-                hdf5_group.create_dataset(key, data=encode_data, dtype=f"S{max_len}")
+                dataset = hdf5_group.create_dataset(key, data=encode_data, dtype=f"S{max_len}")
+                dataset.attrs["color_space"] = "RGB"
+                dataset.attrs["encoding"] = "JPEG"
             else:
                 hdf5_group.create_dataset(key, data=value)
         else:

@@ -1,0 +1,7 @@
+{
+  "reason": "Current working-tree task changed object/pad sampling after the historical benchmark. Use committed historical task in this evaluation process only.",
+  "commit": "2aee31ad75cb7b0cd779540441c6025853a5b60d",
+  "source": "HEAD:RoboTwin/envs/move_pillbottle_pad.py",
+  "sha256": "20e7b9d954fd42c3b78e4a9431aee68b3ff10f70f20104e7dc7e41c83fc8cffe",
+  "working_tree_task_sha256": "7fcb6f47de017c93707c683b874d9f8ce563520e3493c2526dc49c6f1c967c40"
+}

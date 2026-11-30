@@ -1,0 +1,12 @@
+policy_name: fluxvla_panthera
+task_name: move_pillbottle_pad
+task_config: move_pillbottle_pad_panthera_single_dr_eval
+ckpt_setting: framework_comparison_2000
+seed: 0
+instruction_type: unseen
+host: 127.0.0.1
+transport: zmq
+action_steps: 10
+test_num: 3
+physics_validation: true
+eval_video_log: true
