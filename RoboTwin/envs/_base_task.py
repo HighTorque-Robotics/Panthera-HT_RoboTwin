@@ -221,7 +221,9 @@ class Base_Task(gym.Env):
         from sapien.render import set_global_config
 
         set_global_config(max_num_materials=50000, max_num_textures=50000)
-        self.renderer = sapien.SapienRenderer()
+        render_device = os.environ.get("ROBOTWIN_RENDER_DEVICE")
+        self.renderer = (sapien.pysapien.render.SapienRenderer(sapien.Device(render_device))
+                         if render_device else sapien.SapienRenderer())
         # give renderer to sapien sim
         self.engine.set_renderer(self.renderer)
 
@@ -232,7 +234,12 @@ class Base_Task(gym.Env):
 
         # declare sapien scene
         scene_config = sapien.SceneConfig()
-        self.scene = self.engine.create_scene(scene_config)
+        if render_device:
+            sapien.physx.set_scene_config(scene_config)
+            self.scene = sapien.Scene([sapien.physx.PhysxCpuSystem(),
+                                       sapien.render.RenderSystem(render_device)])
+        else:
+            self.scene = self.engine.create_scene(scene_config)
         # set simulation timestep
         self.scene.set_timestep(kwargs.get("timestep", 1 / 250))
         # add ground to scene

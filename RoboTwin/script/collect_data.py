@@ -528,7 +528,10 @@ def main(task_name=None, task_config=None, episode_num=None, save_path=None):
 
 
 def run(TASK_ENV, args):
-    epid, suc_num, fail_num, seed_list = 0, 0, 0, []
+    episode_start = int(args.get("episode_start", 0))
+    seed_stride = int(args.get("seed_stride", 1))
+    epid = int(args.get("seed_start", 0))
+    suc_num, fail_num, seed_list = episode_start, 0, []
 
     print(f"Task Name: \033[34m{args['task_name']}\033[0m")
 
@@ -549,8 +552,8 @@ def run(TASK_ENV, args):
                 seed_list = file.read().split()
                 if len(seed_list) != 0:
                     seed_list = [int(i) for i in seed_list]
-                    suc_num = len(seed_list)
-                    epid = max(seed_list) + 1
+                    suc_num = episode_start + len(seed_list)
+                    epid = max(seed_list) + seed_stride
             print(f"Exist seed file, Start from: {epid} / {suc_num}")
 
         while suc_num < args["episode_num"]:
@@ -640,7 +643,7 @@ def run(TASK_ENV, args):
                     TASK_ENV.viewer.close()
                 time.sleep(1)
 
-            epid += 1
+            epid += seed_stride
 
             with open(os.path.join(args["save_path"], "seed.txt"), "w") as file:
                 for sed in seed_list:
@@ -664,7 +667,7 @@ def run(TASK_ENV, args):
 
         clear_cache_freq = args["clear_cache_freq"]
 
-        st_idx = 0
+        st_idx = episode_start
 
         def exist_hdf5(idx):
             file_path = os.path.join(args["save_path"], 'data', f'episode{idx}.hdf5')
@@ -676,7 +679,7 @@ def run(TASK_ENV, args):
         for episode_idx in range(st_idx, args["episode_num"]):
             print(f"\033[34mTask name: {args['task_name']}\033[0m")
 
-            TASK_ENV.setup_demo(now_ep_num=episode_idx, seed=seed_list[episode_idx], **args)
+            TASK_ENV.setup_demo(now_ep_num=episode_idx, seed=seed_list[episode_idx - episode_start], **args)
 
             traj_data = TASK_ENV.load_tran_data(episode_idx)
             trajectory_path = (
@@ -700,7 +703,7 @@ def run(TASK_ENV, args):
                     manifest_path,
                     collection_manifest,
                     episode_idx,
-                    seed=int(seed_list[episode_idx]),
+                    seed=int(seed_list[episode_idx - episode_start]),
                     dense_trajectory={
                         "path": str(trajectory_path.relative_to(args["save_path"])),
                         "sha256": _sha256_file(trajectory_path),
@@ -734,7 +737,7 @@ def run(TASK_ENV, args):
                     TASK_ENV,
                     physics_monitor,
                     episode=episode_idx,
-                    seed=seed_list[episode_idx],
+                    seed=seed_list[episode_idx - episode_start],
                     phase="replay",
                 )
             report_path = write_physics_report(
@@ -751,7 +754,7 @@ def run(TASK_ENV, args):
                     manifest_path,
                     collection_manifest,
                     episode_idx,
-                    seed=int(seed_list[episode_idx]),
+                    seed=int(seed_list[episode_idx - episode_start]),
                     replay_validation={
                         "passed": False,
                         "plan_success": bool(TASK_ENV.plan_success),
@@ -786,7 +789,7 @@ def run(TASK_ENV, args):
                 manifest_path,
                 collection_manifest,
                 episode_idx,
-                seed=int(seed_list[episode_idx]),
+                seed=int(seed_list[episode_idx - episode_start]),
                 replay_validation={
                     "passed": collection_passed,
                     "plan_success": bool(TASK_ENV.plan_success),
@@ -820,7 +823,7 @@ def run(TASK_ENV, args):
                         "provenance"
                     ]["fingerprint"]
                     hdf5_file.attrs["collection_episode"] = episode_idx
-                    hdf5_file.attrs["collection_seed"] = int(seed_list[episode_idx])
+                    hdf5_file.attrs["collection_seed"] = int(seed_list[episode_idx - episode_start])
                     hdf5_file.attrs["dense_trajectory_sha256"] = dense_hash
                 hdf5_record = {
                     "passed": True,
@@ -848,6 +851,8 @@ def run(TASK_ENV, args):
             )
             TASK_ENV.remove_data_cache()
 
+        if args.get("defer_instructions", False):
+            return
         subprocess.run(
             [
                 sys.executable,

@@ -197,7 +197,8 @@ def load_scene_info(task_name: str, setting: str, data_root: str) -> Dict[str, D
 def extract_episodes_from_scene_info(scene_info: Dict) -> List[Dict[str, str]]:
     """Extract episode parameters from scene_info."""
     episodes = []
-    for episode_key, episode_data in scene_info.items():
+    for episode_key in sorted(scene_info, key=lambda key: int(key.removeprefix("episode_"))):
+        episode_data = scene_info[episode_key]
         if "info" in episode_data:
             episodes.append(episode_data["info"])
         else:
@@ -337,6 +338,11 @@ if __name__ == "__main__":
 
     # Generate descriptions
     results = generate_episode_descriptions(args.task_name, episodes, args.max_num)
+
+    # Preserve actual episode IDs, including datasets with gaps or shard offsets.
+    episode_ids = sorted(int(key.removeprefix("episode_")) for key in scene_info)
+    for result in results:
+        result["episode_index"] = episode_ids[result["episode_index"]]
 
     # Save results to output files
     save_episode_descriptions(args.task_name, args.setting, results, data_root)
