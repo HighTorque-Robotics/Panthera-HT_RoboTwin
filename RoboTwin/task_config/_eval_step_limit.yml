@@ -38,6 +38,7 @@ place_object_stand: 400
 place_phone_stand: 400
 move_pillbottle_pad: 800
 move_pillbottle_pad_enhanced: 400
+move_pillbottle_pad_topdown: 400
 place_shoe: 500
 press_stapler: 400
 put_bottles_dustbin: 1700

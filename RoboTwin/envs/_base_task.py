@@ -1852,6 +1852,7 @@ class Base_Task(gym.Env):
                     pos, vel = np.asarray(pos), np.asarray(vel)
                     if pos.ndim == 2 and len(pos) > 0 and vel.shape == pos.shape and np.isfinite(pos).all() and np.isfinite(vel).all():
                         return pos, vel
+                    raise RuntimeError("TOPP returned an empty or invalid trajectory")
                 except Exception as exc:
                     if arm_path.shape[0] == 2 and np.isfinite(arm_path).all():
                         mplib_planner = getattr(planner, "planner", planner)

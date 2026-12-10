@@ -27,6 +27,8 @@ def merge(opts, ranges):
     import h5py
     from script.collect_data import (_sha256_file, _write_json_atomic,
                                      update_episode_manifest, load_collection_config)
+    task_cfg = load_collection_config(opts.task, opts.config)
+    expected_dim = 7 if task_cfg.get('arm_mode') == 'single' else 14
     dest = Path(opts.output).resolve() / opts.task / opts.config
     dest.mkdir(parents=True, exist_ok=True)
     merged, scenes, seeds = None, {}, []
@@ -53,8 +55,11 @@ def merge(opts, ranges):
             if _sha256_file(hdf) != record['hdf5']['sha256']:
                 raise RuntimeError(f'HDF5 hash mismatch: {idx}')
             with h5py.File(hdf, 'r') as data:
-                if data.attrs['collection_episode'] != idx or data['joint_action/vector'].shape[-1] != 7:
-                    raise RuntimeError(f'Invalid single-arm episode: {idx}')
+                action_dim = data['joint_action/vector'].shape[-1]
+                if data.attrs['collection_episode'] != idx or action_dim != expected_dim:
+                    raise RuntimeError(
+                        f'Invalid episode {idx}: action_dim={action_dim}, expected={expected_dim}'
+                    )
             for relative in [record['hdf5']['path'], record['dense_trajectory']['path']]:
                 target = dest / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -82,7 +87,7 @@ def merge(opts, ranges):
     _write_json_atomic(dest / 'scene_info.json', scenes)
     update_episode_manifest(dest / 'collection_manifest.json', merged, 0,
                             **merged['episodes']['0'])
-    language_num = load_collection_config(opts.task, opts.config)['language_num']
+    language_num = task_cfg['language_num']
     subprocess.run([sys.executable, 'utils/generate_episode_instructions.py',
                     opts.task, opts.config, str(language_num), '--data-root', str(Path(opts.output).resolve())],
                    cwd=ROOT / 'description', check=True)
@@ -94,7 +99,7 @@ def main():
     p.add_argument('task')
     p.add_argument('config')
     p.add_argument('--episodes', type=int, default=210)
-    p.add_argument('--gpus', nargs='+', type=int, default=[1, 3, 5, 6])
+    p.add_argument('--gpus', nargs='+', type=int, default=[0])
     p.add_argument('--output', default='data')
     p.add_argument('--worker', action='store_true')
     p.add_argument('--start', type=int)

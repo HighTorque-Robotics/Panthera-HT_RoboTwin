@@ -35,11 +35,13 @@ PANTHERA_SINGLE_ARM_TASKS = frozenset({
     "click_bell",
     "move_can_pot",
     "move_pillbottle_pad",
+    "move_pillbottle_pad_topdown",
     "move_playingcard_away",
     "move_stapler_pad",
     "open_laptop",
     "open_microwave",
     "pick_fruit_color_plate",
+    "pick_fruit_color_plate_v2",
     "place_a2b_left",
     "place_a2b_quad",
     "place_a2b_right",
@@ -129,8 +131,12 @@ def collection_provenance(args):
         repo_root / "envs" / f"{args['task_name']}.py",
     ]
 
-    if args['task_name'] in {'pick_fruit_color_plate', 'place_a2b_quad'}:
+    if args['task_name'] in {'pick_fruit_color_plate', 'pick_fruit_color_plate_v2', 'place_a2b_quad'}:
         files.extend((repo_root / 'fruit_catalog.py', repo_root / 'envs' / '_recorded_home.py'))
+    if args['task_name'] == 'pick_fruit_color_plate_v2':
+        files.append(repo_root / 'envs' / 'pick_fruit_color_plate.py')
+    elif args['task_name'] == 'move_pillbottle_pad_topdown':
+        files.append(repo_root / 'envs' / '_recorded_home.py')
 
     task_config = args["task_config"]
     task_config_found = False

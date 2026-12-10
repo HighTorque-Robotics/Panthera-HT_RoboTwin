@@ -169,5 +169,5 @@ class place_a2b_quad(RecordedHomeMixin, Base_Task):
             0.08 < along < 0.2
             and lateral < 0.05
             and self.robot.is_left_gripper_open()
-            and self.robot.is_right_gripper_open()
+            and (self.single_arm_mode or self.robot.is_right_gripper_open())
         )

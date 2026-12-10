@@ -514,5 +514,5 @@ class pick_fruit_color_plate(RecordedHomeMixin, Base_Task):
             and abs(fruit_pos[2] - plate_pos[2]) < PLATE_Z_TOL
             and self.check_actors_contact(self.target_fruit.get_name(), self.target_plate.get_name())
             and self.robot.is_left_gripper_open()
-            and self.robot.is_right_gripper_open()
+            and (self.single_arm_mode or self.robot.is_right_gripper_open())
         )
