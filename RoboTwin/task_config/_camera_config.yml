@@ -18,6 +18,17 @@ Large_D435:
   w: 640
   h: 480
 
+# D435 RGB native resolution; vertical FOV customized for the fruit tasks.
+D435_RGB_1080p_FOV50:
+  fovy: 50
+  w: 1920
+  h: 1080
+
+D435_RGB_720p_FOV50:
+  fovy: 50
+  w: 1280
+  h: 720
+
 D405:
   fovy: 58
   w: 640

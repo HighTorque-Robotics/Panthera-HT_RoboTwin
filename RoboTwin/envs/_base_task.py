@@ -224,7 +224,9 @@ class Base_Task(gym.Env):
         from sapien.render import set_global_config
 
         set_global_config(max_num_materials=50000, max_num_textures=50000)
-        self.renderer = sapien.SapienRenderer()
+        render_device = os.environ.get("ROBOTWIN_RENDER_DEVICE")
+        self.renderer = (sapien.pysapien.render.SapienRenderer(sapien.Device(render_device))
+                         if render_device else sapien.SapienRenderer())
         # give renderer to sapien sim
         self.engine.set_renderer(self.renderer)
 
@@ -235,7 +237,6 @@ class Base_Task(gym.Env):
 
         # declare sapien scene
         scene_config = sapien.SceneConfig()
-        render_device = os.environ.get("ROBOTWIN_RENDER_DEVICE")
         if render_device:
             sapien.physx.set_scene_config(scene_config)
             self.scene = sapien.Scene([
@@ -1839,15 +1840,44 @@ class Base_Task(gym.Env):
             # TODO
             topp_left_flag, topp_right_flag = True, True
 
+            def _plan_arm_topp(planner, arm_path):
+                arm_path = np.asarray(arm_path, dtype=np.float64)
+                if arm_path.shape[0] == 2 and np.max(np.abs(arm_path[1] - arm_path[0])) < 1e-6:
+                    pos = np.repeat(arm_path[1:2], 15, axis=0)
+                    vel = np.zeros_like(pos)
+                    return pos, vel
+                dt = float(self.scene.get_timestep())
+                try:
+                    _, pos, vel, _, _ = planner.TOPP(arm_path, dt, verbose=False)
+                    pos, vel = np.asarray(pos), np.asarray(vel)
+                    if pos.ndim == 2 and len(pos) > 0 and vel.shape == pos.shape and np.isfinite(pos).all() and np.isfinite(vel).all():
+                        return pos, vel
+                    raise RuntimeError("TOPP returned an empty or invalid trajectory")
+                except Exception as exc:
+                    if arm_path.shape[0] == 2 and np.isfinite(arm_path).all():
+                        mplib_planner = getattr(planner, "planner", planner)
+                        pos, vel = rest_to_rest_path(
+                            arm_path[0],
+                            arm_path[1],
+                            mplib_planner.joint_vel_limits,
+                            mplib_planner.joint_acc_limits,
+                            dt=dt,
+                        )
+                        self.action_interpolation_fallbacks += 1
+                        logging.warning(
+                            "Dual-arm TOPP failed at action %d (%s); using bounded quintic interpolation",
+                            self.take_action_cnt,
+                            exc,
+                        )
+                        return pos, vel
+                raise RuntimeError("Arm TOPP failed")
+
             try:
-                times, left_pos, left_vel, acc, duration = (self.robot.left_mplib_planner.TOPP(left_path,
-                                                                                            1 / 250,
-                                                                                            verbose=True))
+                left_pos, left_vel = _plan_arm_topp(self.robot.left_mplib_planner, left_path)
                 left_result = dict()
                 left_result["position"], left_result["velocity"] = left_pos, left_vel
                 left_n_step = left_result["position"].shape[0]
-            except Exception as e:
-                # print("left arm TOPP error: ", e)
+            except Exception:
                 topp_left_flag = False
                 left_n_step = 50  # fixed
 
@@ -1856,14 +1886,11 @@ class Base_Task(gym.Env):
                 left_n_step = 50  # fixed
 
             try:
-                times, right_pos, right_vel, acc, duration = (self.robot.right_mplib_planner.TOPP(right_path,
-                                                                                                1 / 250,
-                                                                                                verbose=True))
+                right_pos, right_vel = _plan_arm_topp(self.robot.right_mplib_planner, right_path)
                 right_result = dict()
                 right_result["position"], right_result["velocity"] = right_pos, right_vel
                 right_n_step = right_result["position"].shape[0]
-            except Exception as e:
-                # print("right arm TOPP error: ", e)
+            except Exception:
                 topp_right_flag = False
                 right_n_step = 50  # fixed
 

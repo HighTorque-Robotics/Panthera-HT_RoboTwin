@@ -1,0 +1,135 @@
+{
+  "full_description": "place object A at a randomly chosen side (above, below, left or right) of object B",
+  "schema": "{A} notifies the object A, {B} notifies the object B, {a} notifies the arm to grab the object A, {side} is the sampled side and is not spoken verbatim",
+  "preference": "num of words should not exceed 10. STRESS THE SAMPLED SIDE.",
+  "seen": [
+    "Place {A} next to {B}.",
+    "Move {A} beside {B} using {a}."
+  ],
+  "unseen": [
+    "Set {A} down next to {B}.",
+    "Use {a} to put {A} beside {B}."
+  ],
+  "by_side": {
+    "above": {
+      "seen": [
+        "Place {A} above {B}.",
+        "Move {A} above {B} with {a}.",
+        "Put {A} just above {B}.",
+        "Set {A} above {B}.",
+        "Using {a}, place {A} above {B}.",
+        "Grab {A} and put it above {B}.",
+        "Position {A} above {B}.",
+        "With {a}, move {A} to the area above {B}.",
+        "Place {A} slightly above {B}.",
+        "Move {A} so it sits above {B}.",
+        "Take {A} with {a} and set it above {B}.",
+        "Put {A} above {B} on the table."
+      ],
+      "unseen": [
+        "Set {A} down above {B}.",
+        "Move {A} to the spot above {B}.",
+        "Use {a} to place {A} above {B}.",
+        "Grab {A} and position it above {B}.",
+        "Place {A} in the area above {B}.",
+        "Move {A} above {B} and release it.",
+        "With {a}, put {A} just above {B}.",
+        "Position {A} beyond {B}.",
+        "Place {A} past {B}.",
+        "Move {A} over {B} to the far side.",
+        "Using {a}, set {A} down beyond {B}.",
+        "Shift {A} away from you, above {B}."
+      ]
+    },
+    "below": {
+      "seen": [
+        "Place {A} below {B}.",
+        "Move {A} below {B} with {a}.",
+        "Put {A} just below {B}.",
+        "Set {A} below {B}.",
+        "Using {a}, place {A} below {B}.",
+        "Grab {A} and put it below {B}.",
+        "Position {A} below {B}.",
+        "With {a}, move {A} to the area below {B}.",
+        "Place {A} slightly below {B}.",
+        "Move {A} so it sits below {B}.",
+        "Take {A} with {a} and set it below {B}.",
+        "Put {A} below {B} on the table."
+      ],
+      "unseen": [
+        "Set {A} down below {B}.",
+        "Move {A} to the spot below {B}.",
+        "Use {a} to place {A} below {B}.",
+        "Grab {A} and position it below {B}.",
+        "Place {A} in the area below {B}.",
+        "Move {A} below {B} and release it.",
+        "With {a}, put {A} just below {B}.",
+        "Position {A} in front of {B}.",
+        "Place {A} nearer to you than {B}.",
+        "Move {A} over {B} to the near side.",
+        "Using {a}, set {A} down in front of {B}.",
+        "Shift {A} towards you, below {B}."
+      ]
+    },
+    "left": {
+      "seen": [
+        "Place {A} to the left of {B}.",
+        "Move {A} left of {B} with {a}.",
+        "Put {A} just left of {B}.",
+        "Set {A} on the left of {B}.",
+        "Using {a}, place {A} to the left of {B}.",
+        "Grab {A} and put it left of {B}.",
+        "Position {A} to the left of {B}.",
+        "With {a}, move {A} to the area left of {B}.",
+        "Place {A} slightly left of {B}.",
+        "Move {A} so it sits left of {B}.",
+        "Take {A} with {a} and set it left of {B}.",
+        "Put {A} on the left side of {B}."
+      ],
+      "unseen": [
+        "Set {A} down to the left of {B}.",
+        "Move {A} to the spot left of {B}.",
+        "Use {a} to place {A} left of {B}.",
+        "Grab {A} and position it to {B}'s left.",
+        "Place {A} in the area to the left of {B}.",
+        "Move {A} left of {B} and release it.",
+        "With {a}, put {A} just left of {B}.",
+        "Position {A} beside {B}'s left side.",
+        "Place {A} on the left-hand side of {B}.",
+        "Move {A} over to the left of {B}.",
+        "Using {a}, set {A} down left of {B}.",
+        "Shift {A} leftward until it is beside {B}."
+      ]
+    },
+    "right": {
+      "seen": [
+        "Place {A} to the right of {B}.",
+        "Move {A} right of {B} with {a}.",
+        "Put {A} just right of {B}.",
+        "Set {A} on the right of {B}.",
+        "Using {a}, place {A} to the right of {B}.",
+        "Grab {A} and put it right of {B}.",
+        "Position {A} to the right of {B}.",
+        "With {a}, move {A} to the area right of {B}.",
+        "Place {A} slightly right of {B}.",
+        "Move {A} so it sits right of {B}.",
+        "Take {A} with {a} and set it right of {B}.",
+        "Put {A} on the right side of {B}."
+      ],
+      "unseen": [
+        "Set {A} down to the right of {B}.",
+        "Move {A} to the spot right of {B}.",
+        "Use {a} to place {A} right of {B}.",
+        "Grab {A} and position it to {B}'s right.",
+        "Place {A} in the area to the right of {B}.",
+        "Move {A} right of {B} and release it.",
+        "With {a}, put {A} just right of {B}.",
+        "Position {A} beside {B}'s right side.",
+        "Place {A} on the right-hand side of {B}.",
+        "Move {A} over to the right of {B}.",
+        "Using {a}, set {A} down right of {B}.",
+        "Shift {A} rightward until it is beside {B}."
+      ]
+    }
+  }
+}

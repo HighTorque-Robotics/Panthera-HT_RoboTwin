@@ -9,6 +9,40 @@ import yaml
 current_file_path = os.path.abspath(__file__)
 parent_directory = os.path.dirname(current_file_path)
 
+# Episode parameters that select instruction templates but are never spoken.
+# ``side`` is used by by_side instructions (e.g. place_a2b_quad) to pick the
+# template group that matches the placement side sampled in that episode.
+METADATA_PLACEHOLDERS = {"side"}
+
+
+def _content_episode_params(episode_params: Dict[str, str]) -> Dict[str, str]:
+    """Drop template-selection metadata before filtering/replacing text."""
+    return {
+        key: value
+        for key, value in episode_params.items()
+        if key.strip("{}") not in METADATA_PLACEHOLDERS
+    }
+
+
+def select_instruction_lists(task_data: Dict[str, Any], episode_params: Dict[str, str]):
+    """Pick seen/unseen templates for this episode.
+
+    A task file may define ``by_side`` groups, for example::
+
+        {"by_side": {"left": {"seen": [...], "unseen": [...]}, ...}}
+
+    The group is selected by the episode's ``{side}`` parameter.  Tasks without
+    ``by_side`` (or episodes without a side) keep using the top-level lists.
+    """
+    side = episode_params.get("{side}", episode_params.get("side"))
+    by_side = task_data.get("by_side") or {}
+    entry = by_side.get(str(side)) if side is not None else None
+    if isinstance(entry, dict):
+        return entry.get("seen", []), entry.get("unseen", [])
+    if isinstance(entry, list):
+        return entry, entry
+    return task_data.get("seen", []), task_data.get("unseen", [])
+
 
 def extract_placeholders(instruction: str) -> List[str]:
     """Extract all placeholders of the form {X} from an instruction."""
@@ -165,7 +199,8 @@ def load_scene_info(task_name: str, setting: str, data_root: str) -> Dict[str, D
 def extract_episodes_from_scene_info(scene_info: Dict) -> List[Dict[str, str]]:
     """Extract episode parameters from scene_info."""
     episodes = []
-    for episode_key, episode_data in scene_info.items():
+    for episode_key in sorted(scene_info, key=lambda key: int(key.removeprefix("episode_"))):
+        episode_data = scene_info[episode_key]
         if "info" in episode_data:
             episodes.append(episode_data["info"])
         else:
@@ -208,17 +243,25 @@ def generate_episode_descriptions(task_name: str, episodes: List[Dict[str, str]]
     """
     # Load task instructions
     task_data = load_task_instructions(task_name)
-    seen_instructions = task_data.get("seen", [])
-    unseen_instructions = task_data.get("unseen", [])
 
     # Store generated descriptions for each episode
     all_generated_descriptions = []
 
     # Process each episode
     for i, episode in enumerate(episodes):
+        # ``{side}`` only selects the template group; it is not spoken text.
+        content_episode = _content_episode_params(episode)
+        seen_instructions, unseen_instructions = select_instruction_lists(
+            task_data, episode
+        )
+
         # Filter instructions that have all placeholders matching episode parameters
-        filtered_seen_instructions = filter_instructions(seen_instructions, episode)
-        filtered_unseen_instructions = filter_instructions(unseen_instructions, episode)
+        filtered_seen_instructions = filter_instructions(
+            seen_instructions, content_episode
+        )
+        filtered_unseen_instructions = filter_instructions(
+            unseen_instructions, content_episode
+        )
 
         if filtered_seen_instructions == [] and filtered_unseen_instructions == []:
             print(f"Episode {i}: No valid instructions found")
@@ -233,7 +276,7 @@ def generate_episode_descriptions(task_name: str, episodes: List[Dict[str, str]]
                 if len(seen_episode_descriptions) >= max_descriptions:
                     flag_seen = False
                     break
-                description = replace_placeholders(instruction, episode)
+                description = replace_placeholders(instruction, content_episode)
                 seen_episode_descriptions.append(description)
 
         # Generate unseen descriptions by replacing placeholders
@@ -244,7 +287,7 @@ def generate_episode_descriptions(task_name: str, episodes: List[Dict[str, str]]
                 if len(unseen_episode_descriptions) >= max_descriptions:
                     flag_unseen = False
                     break
-                description = replace_placeholders_unseen(instruction, episode)
+                description = replace_placeholders_unseen(instruction, content_episode)
                 unseen_episode_descriptions.append(description)
 
         all_generated_descriptions.append({
@@ -297,6 +340,11 @@ if __name__ == "__main__":
 
     # Generate descriptions
     results = generate_episode_descriptions(args.task_name, episodes, args.max_num)
+
+    # Preserve actual episode IDs, including datasets with gaps or shard offsets.
+    episode_ids = sorted(int(key.removeprefix("episode_")) for key in scene_info)
+    for result in results:
+        result["episode_index"] = episode_ids[result["episode_index"]]
 
     # Save results to output files
     save_episode_descriptions(args.task_name, args.setting, results, data_root)

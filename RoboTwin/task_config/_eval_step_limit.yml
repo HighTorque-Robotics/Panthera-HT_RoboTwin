@@ -19,6 +19,9 @@ pick_diverse_bottles: 400
 pick_dual_bottles: 400
 place_a2b_left: 400
 place_a2b_right: 400
+place_a2b_quad: 400
+pick_fruit_color_plate: 600
+pick_fruit_color_plate_v2: 600
 place_bread_basket: 700
 place_bread_skillet: 500
 place_can_basket: 700
@@ -35,6 +38,7 @@ place_object_stand: 400
 place_phone_stand: 400
 move_pillbottle_pad: 800
 move_pillbottle_pad_enhanced: 400
+move_pillbottle_pad_topdown: 400
 place_shoe: 500
 press_stapler: 400
 put_bottles_dustbin: 1700
