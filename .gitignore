@@ -40,6 +40,7 @@ RoboTwin/task_config/*
 !RoboTwin/task_config/_*.yml
 !RoboTwin/task_config/*_panthera.yml
 !RoboTwin/task_config/*_panthera_single.yml
+!RoboTwin/task_config/move_pillbottle_pad_enhanced_panthera_single_lying.yml
 RoboTwin/config.json
 RoboTwin/*.json
 RoboTwin/*.txt
@@ -53,3 +54,6 @@ RoboTwin/*.txt
 # Local tests
 RoboTwin/tests/
 RoboTwin/policy/tests/
+
+# Local
+work/

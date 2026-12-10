@@ -1,6 +1,10 @@
 import sys
 import os
 import subprocess
+import faulthandler
+import signal
+
+faulthandler.register(signal.SIGUSR1, all_threads=True)
 
 sys.path.append("./")
 sys.path.append(f"./policy")
@@ -18,6 +22,9 @@ from datetime import datetime
 import importlib
 import argparse
 import pdb
+import json
+import random
+import time
 
 from generate_episode_instructions import *
 
@@ -62,7 +69,7 @@ def get_embodiment_config(robot_file):
 
 
 def main(usr_args):
-    current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
     task_name = usr_args["task_name"]
     task_config = usr_args["task_config"]
     ckpt_setting = usr_args["ckpt_setting"]
@@ -83,6 +90,11 @@ def main(usr_args):
     args["ckpt_setting"] = ckpt_setting
     args["physics_validation"] = bool(usr_args.get("physics_validation", False))
     args["test_num"] = int(usr_args.get("test_num", 100))
+    for key in ("scene_manifest_input", "scene_manifest_output"):
+        if usr_args.get(key):
+            args[key] = usr_args[key]
+    if args["test_num"] < 1:
+        raise ValueError("test_num must be positive")
     if "render_freq" in usr_args:
         args["render_freq"] = int(usr_args["render_freq"])
     if "render_spp" in usr_args:
@@ -113,7 +125,14 @@ def main(usr_args):
     args["head_camera_h"] = _camera_config[head_camera_type]["h"]
     args["head_camera_w"] = _camera_config[head_camera_type]["w"]
 
-    if len(embodiment_type) == 1:
+    if args.get("arm_mode") == "single":
+        if len(embodiment_type) != 1:
+            raise ValueError("Single-arm evaluation requires exactly one embodiment")
+        args["left_robot_file"] = get_embodiment_file(embodiment_type[0])
+        args["right_robot_file"] = args["left_robot_file"]
+        args["dual_arm_embodied"] = False
+        args["robot_type"] = embodiment_type[0]
+    elif len(embodiment_type) == 1:
         args["left_robot_file"] = get_embodiment_file(embodiment_type[0])
         args["right_robot_file"] = get_embodiment_file(embodiment_type[0])
         args["dual_arm_embodied"] = True
@@ -133,8 +152,13 @@ def main(usr_args):
     else:
         embodiment_name = str(embodiment_type[0]) + "+" + str(embodiment_type[1])
 
-    save_dir = Path(f"eval_result/{task_name}/{policy_name}/{task_config}/{ckpt_setting}/{current_time}")
+    save_dir = Path(usr_args.get("output_dir") or
+                    f"eval_result/{task_name}/{policy_name}/{task_config}/{ckpt_setting}/{current_time}")
+    if (save_dir / "config.json").exists():
+        raise FileExistsError(f"Evaluation output already exists: {save_dir}")
     save_dir.mkdir(parents=True, exist_ok=True)
+    args["eval_result_dir"] = str(save_dir)
+    (save_dir / "config.json").write_text(json.dumps({"environment": args, "policy": usr_args}, indent=2))
     if args.get("physics_validation", False):
         args["physics_validation_output_dir"] = str(save_dir / "physics_validation")
         Path(args["physics_validation_output_dir"]).mkdir(parents=True, exist_ok=True)
@@ -238,8 +262,19 @@ def eval_policy(task_name,
     TASK_ENV.physics_validation_diagnostic_only = False
 
     args["eval_mode"] = True
+    episode_results = []
+    setup_failures = 0
+    from benchmark_scenes import SceneManifest
+    manifest = SceneManifest(args, instruction_type, test_num)
+    expert_check = not manifest.replaying
 
     while succ_seed < test_num:
+        if manifest.replaying:
+            now_seed = manifest.scenes[now_id]["seed"]
+            episode_info = {"info": manifest.scenes[now_id]["episode_info"]}
+        else:
+            if now_seed - st_seed >= int(args.get("max_seed_attempts", max(100, test_num * 100))):
+                raise RuntimeError("Exceeded the seed budget while looking for expert-solvable scenes")
         render_freq = args["render_freq"]
         args["render_freq"] = 0
 
@@ -249,6 +284,7 @@ def eval_policy(task_name,
                 episode_info = TASK_ENV.play_once()
                 TASK_ENV.close_env()
             except UnStableError as e:
+                manifest.exclude(now_seed, "unstable", str(e))
                 # print(" -------------")
                 # print("Error: ", e)
                 # print(" -------------")
@@ -257,6 +293,7 @@ def eval_policy(task_name,
                 args["render_freq"] = render_freq
                 continue
             except Exception as e:
+                manifest.exclude(now_seed, "expert_error", repr(e))
                 # stack_trace = traceback.format_exc()
                 # print(" -------------")
                 # print("Error: ", e)
@@ -264,13 +301,17 @@ def eval_policy(task_name,
                 TASK_ENV.close_env()
                 now_seed += 1
                 args["render_freq"] = render_freq
-                print("error occurs !")
+                traceback.print_exc()
+                setup_failures += 1
+                if setup_failures >= 10:
+                    raise RuntimeError("Aborting after 10 environment setup/expert errors") from e
                 continue
 
         if (not expert_check) or (TASK_ENV.plan_success and TASK_ENV.check_success()):
             succ_seed += 1
             suc_test_seed_list.append(now_seed)
         else:
+            manifest.exclude(now_seed, "expert_unsolved")
             now_seed += 1
             args["render_freq"] = render_freq
             continue
@@ -278,10 +319,16 @@ def eval_policy(task_name,
         args["render_freq"] = render_freq
 
         TASK_ENV.setup_demo(now_ep_num=now_id, seed=now_seed, is_test=True, **args)
+        TASK_ENV.eval_seed = now_seed
+        TASK_ENV.eval_result_dir = args["eval_result_dir"]
         episode_info_list = [episode_info["info"]]
+        random.seed(now_seed)
         results = generate_episode_descriptions(args["task_name"], episode_info_list, test_num)
         instruction = np.random.choice(results[0][instruction_type])
+        if manifest.replaying:
+            instruction = manifest.scenes[now_id]["instruction"]
         TASK_ENV.set_instruction(instruction=instruction)  # set language instruction
+        manifest.record(now_id, now_seed, episode_info["info"], instruction, TASK_ENV)
 
         if TASK_ENV.eval_video_path is not None:
             ffmpeg = subprocess.Popen(
@@ -324,6 +371,8 @@ def eval_policy(task_name,
             TASK_ENV.add_physics_step_observer(physics_monitor)
 
         reset_func(model)
+        episode_start = time.monotonic()
+        rollout_error = None
         try:
             while TASK_ENV.take_action_cnt < TASK_ENV.step_lim:
                 observation = TASK_ENV.get_obs()
@@ -331,7 +380,16 @@ def eval_policy(task_name,
                 if TASK_ENV.eval_success:
                     succ = True
                     break
+        except BaseException as exc:
+            rollout_error = {"episode": now_id, "seed": now_seed,
+                             "actions": TASK_ENV.take_action_cnt,
+                             "error": repr(exc), "traceback": traceback.format_exc()}
+            Path(args["eval_result_dir"], "error.json").write_text(json.dumps(rollout_error, indent=2))
+            raise
         finally:
+            # Finalize the video even when inference or action execution raises.
+            if TASK_ENV.eval_video_path is not None:
+                TASK_ENV._del_eval_video_ffmpeg()
             if physics_monitor is not None:
                 physics_report = physics_monitor.finalize(TASK_ENV)
                 TASK_ENV.clear_physics_step_observers()
@@ -348,8 +406,6 @@ def eval_policy(task_name,
                     / f"episode{TASK_ENV.test_num}_physics.json"
                 )
                 with report_path.open("w", encoding="utf-8") as file:
-                    import json
-
                     json.dump(physics_report, file, ensure_ascii=False, indent=2)
                 if physics_report.get("diagnostic_only", False):
                     TASK_ENV.physics_validation_diagnostic_only = True
@@ -363,14 +419,29 @@ def eval_policy(task_name,
                         f"-> {report_path}"
                     )
         # task_total_reward += TASK_ENV.episode_score
-        if TASK_ENV.eval_video_path is not None:
-            TASK_ENV._del_eval_video_ffmpeg()
-
         if succ:
             TASK_ENV.suc += 1
             print("\033[92mSuccess!\033[0m")
         else:
             print("\033[91mFail!\033[0m")
+
+        episode_results.append({
+            "episode": now_id, "seed": now_seed, "success": succ,
+            "actions": TASK_ENV.take_action_cnt, "step_limit": TASK_ENV.step_lim,
+            "instruction": instruction,
+            "scene": manifest.scenes[now_id]["scene"],
+            "duration_s": time.monotonic() - episode_start,
+            "inference_calls": getattr(model, "calls", None),
+            "action_interpolation_fallbacks": getattr(TASK_ENV, "action_interpolation_fallbacks", 0),
+            "physical_validation_passed": physics_report.get("physical_validation_passed") if physics_report else None,
+            "physics_criteria": physics_report.get("criteria") if physics_report else None,
+        })
+        result = {"episodes": episode_results, "successes": TASK_ENV.suc,
+                  "completed": len(episode_results), "requested": test_num,
+                  "success_rate": TASK_ENV.suc / len(episode_results),
+                  "physical_successes": TASK_ENV.physical_validation_suc if args.get("physics_validation") else None,
+                  "physical_success_rate": TASK_ENV.physical_validation_suc / len(episode_results) if args.get("physics_validation") else None}
+        Path(args["eval_result_dir"], "results.json").write_text(json.dumps(result, indent=2))
 
         now_id += 1
         TASK_ENV.close_env(clear_cache=((succ_seed + 1) % clear_cache_freq == 0))
