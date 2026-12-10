@@ -42,6 +42,22 @@ except:
 
 class Camera:
 
+    def _read_color(self, camera):
+        """Optional CUDA readback; keep rendering and uint8 conversion unchanged."""
+        if os.environ.get("ROBOTWIN_COLOR_READBACK", "cpu") != "cuda":
+            return camera.get_picture("Color")
+        rgba = camera.get_picture_cuda("Color").torch().cpu().numpy()
+        # Verify the transport against the original API once per camera/scene.
+        checked = getattr(self, "_readback_checked", set())
+        if camera.name not in checked:
+            reference = camera.get_picture("Color")
+            if not np.array_equal(reference, rgba):
+                raise RuntimeError(f"CUDA Color readback differs for camera {camera.name}")
+            checked.add(camera.name)
+            self._readback_checked = checked
+            print(f"Color readback verified pixel-exact: {camera.name}", flush=True)
+        return rgba
+
     def __init__(self, bias=0, random_head_camera_dis=0, **kwags):
         """ """
         self.pcd_crop = kwags.get("pcd_crop", False)
@@ -353,7 +369,7 @@ class Camera:
     def get_rgba(self) -> dict:
 
         def _get_rgba(camera):
-            camera_rgba = camera.get_picture("Color")
+            camera_rgba = self._read_color(camera)
             camera_rgba_img = (camera_rgba * 255).clip(0, 255).astype("uint8")
             return camera_rgba_img
 
@@ -391,7 +407,7 @@ class Camera:
         self.observer_camera.take_picture()
 
         def _get_rgb(camera):
-            camera_rgba = camera.get_picture("Color")
+            camera_rgba = self._read_color(camera)
             camera_rgb_img = (camera_rgba * 255).clip(0, 255).astype("uint8")[:, :, :3]
             return camera_rgb_img
 

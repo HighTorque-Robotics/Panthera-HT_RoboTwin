@@ -8,6 +8,7 @@ import gymnasium as gym
 import pdb
 import toppra as ta
 import json
+import logging
 import transforms3d as t3d
 from collections import OrderedDict
 import torch, random
@@ -15,6 +16,7 @@ import torch, random
 from .utils import *
 import math
 from .robot import Robot
+from .robot.trajectory import rest_to_rest_path
 from .camera import Camera
 
 from copy import deepcopy
@@ -62,6 +64,7 @@ class Base_Task(gym.Env):
         # random.seed(kwags.get('seed', 0))
 
         self._physics_step_observers = []
+        self.action_interpolation_fallbacks = 0
         self._collection_asset_files = set()
 
         self.FRAME_IDX = 0
@@ -236,8 +239,10 @@ class Base_Task(gym.Env):
         scene_config = sapien.SceneConfig()
         if render_device:
             sapien.physx.set_scene_config(scene_config)
-            self.scene = sapien.Scene([sapien.physx.PhysxCpuSystem(),
-                                       sapien.render.RenderSystem(render_device)])
+            self.scene = sapien.Scene([
+                sapien.physx.PhysxCpuSystem(), sapien.render.RenderSystem(render_device)
+            ])
+            logging.info("Explicit SAPIEN render device: %s", render_device)
         else:
             self.scene = self.engine.create_scene(scene_config)
         # set simulation timestep
@@ -1768,166 +1773,6 @@ class Base_Task(gym.Env):
 
         return True  # TODO: maybe need try error
 
-    @staticmethod
-    def _parameterize_two_point_qpos(q0, q1, vel_limits, acc_limits, step=1 / 250):
-        """Analytical time-optimal trapezoidal/triangular profile for a 2-point qpos segment.
-
-        Used as an exact numerical fallback when mplib's TOPPRA solver fails on short
-        2-point segments due to floating-point sensitivity.
-        """
-        q0 = np.asarray(q0, dtype=np.float64)
-        q1 = np.asarray(q1, dtype=np.float64)
-        vel_limits = np.asarray(vel_limits, dtype=np.float64)
-        acc_limits = np.asarray(acc_limits, dtype=np.float64)
-        if vel_limits.ndim == 2:
-            vel_limits = np.min(np.abs(vel_limits), axis=-1)
-        if acc_limits.ndim == 2:
-            acc_limits = np.min(np.abs(acc_limits), axis=-1)
-        if (not np.isfinite(vel_limits).all() or not np.isfinite(acc_limits).all()
-                or np.any(vel_limits <= 0) or np.any(acc_limits <= 0)):
-            raise ValueError("Joint velocity/acceleration limits must be finite and positive")
-
-        dq = q1 - q0
-        abs_dq = np.abs(dq)
-        mask = abs_dq > 0
-        if not np.any(mask):
-            return np.repeat(q1[None, :], 15, axis=0), np.zeros((15, len(q0)), dtype=np.float64)
-
-        s_vel = float(np.min(vel_limits[mask] / abs_dq[mask]))
-        s_acc = float(np.min(acc_limits[mask] / abs_dq[mask]))
-        if s_vel * s_vel / s_acc >= 1.0:
-            t_a = np.sqrt(1.0 / s_acc)
-            duration = 2.0 * t_a
-            n_steps = max(2, int(duration / step))
-            ts = np.linspace(0.0, duration, n_steps)
-            s = np.where(ts <= t_a, 0.5 * s_acc * ts ** 2, 1.0 - 0.5 * s_acc * (duration - ts) ** 2)
-            sd = np.where(ts <= t_a, s_acc * ts, s_acc * (duration - ts))
-        else:
-            t_a = s_vel / s_acc
-            s_a = 0.5 * s_acc * t_a ** 2
-            t_c = (1.0 - 2.0 * s_a) / s_vel
-            duration = 2.0 * t_a + t_c
-            n_steps = max(2, int(duration / step))
-            ts = np.linspace(0.0, duration, n_steps)
-            s = np.where(
-                ts <= t_a,
-                0.5 * s_acc * ts ** 2,
-                np.where(
-                    ts <= t_a + t_c,
-                    s_a + s_vel * (ts - t_a),
-                    1.0 - 0.5 * s_acc * (duration - ts) ** 2,
-                ),
-            )
-            sd = np.where(
-                ts <= t_a,
-                s_acc * ts,
-                np.where(ts <= t_a + t_c, s_vel, s_acc * (duration - ts)),
-            )
-        return q0[None, :] + s[:, None] * dq[None, :], sd[:, None] * dq[None, :]
-
-    def _take_single_action(self, action, action_type: Literal['qpos', 'ee'] = 'qpos'):
-        """Execute one 7D ACT action for the single physical Panthera arm."""
-        actions = np.asarray(action, dtype=np.float64).reshape(1, -1)
-        left_jointstate = self.robot.get_left_arm_jointState()
-        left_arm_dim = len(left_jointstate) - 1 if action_type == 'qpos' else 7
-        if actions.shape[1] != left_arm_dim + 1:
-            raise ValueError(
-                f"Single-arm action must have {left_arm_dim + 1} values, "
-                f"got {actions.shape[1]}"
-            )
-
-        left_arm_actions = actions[:, :left_arm_dim]
-        left_gripper_actions = actions[:, left_arm_dim]
-        left_current_qpos = np.asarray(left_jointstate[:left_arm_dim], dtype=np.float64)
-
-        if action_type == 'qpos':
-            left_path = np.vstack((left_current_qpos, left_arm_actions))
-            if not np.isfinite(actions).all() or not np.isfinite(left_current_qpos).all():
-                raise ValueError("Single-arm qpos action and current targets must be finite")
-            if np.max(np.abs(left_arm_actions[0] - left_current_qpos)) < 1e-6:
-                # A stationary arm must still advance physics for the gripper.
-                left_pos = np.repeat(left_arm_actions, 15, axis=0)
-                left_vel = np.zeros_like(left_pos)
-            else:
-                try:
-                    _, left_pos, left_vel, _, _ = self.robot.left_mplib_planner.TOPP(
-                        left_path, 1 / 250, verbose=True
-                    )
-                except Exception as exc:
-                    if left_path.shape[0] == 2:
-                        try:
-                            mplib_planner = getattr(
-                                self.robot.left_mplib_planner, "planner", self.robot.left_mplib_planner
-                            )
-                            left_pos, left_vel = self._parameterize_two_point_qpos(
-                                left_path[0],
-                                left_path[1],
-                                mplib_planner.joint_vel_limits,
-                                mplib_planner.joint_acc_limits,
-                                step=1 / 250,
-                            )
-                        except Exception as fallback_exc:
-                            raise RuntimeError("Single-arm TOPP failed before execution") from fallback_exc
-                    else:
-                        raise RuntimeError("Single-arm TOPP failed before execution") from exc
-            left_pos, left_vel = np.asarray(left_pos), np.asarray(left_vel)
-            if (left_pos.ndim != 2 or left_pos.shape[1] != left_arm_dim
-                    or len(left_pos) == 0 or left_vel.shape != left_pos.shape
-                    or not np.isfinite(left_pos).all() or not np.isfinite(left_vel).all()):
-                raise RuntimeError("Single-arm TOPP returned an invalid trajectory")
-            left_result = {"position": left_pos, "velocity": left_vel}
-            left_n_step = len(left_pos)
-            topp_left_flag = True
-        elif action_type == 'ee':
-            left_result = self.robot.left_plan_path(left_arm_actions[0])
-            topp_left_flag = left_result["status"] == "Success"
-            left_n_step = (
-                left_result["position"].shape[0] if topp_left_flag else 50
-            )
-        else:
-            raise ValueError(f"Unsupported action_type: {action_type}")
-
-        left_current_gripper = self.robot.get_left_gripper_val()
-        left_gripper_path = np.hstack((left_current_gripper, left_gripper_actions))
-        left_mod_num = left_n_step % len(left_gripper_actions)
-        left_gripper_step = [0] + [
-            left_n_step // len(left_gripper_actions)
-            + (1 if i < left_mod_num else 0)
-            for i in range(len(left_gripper_actions))
-        ]
-        left_gripper = []
-        for gripper_step in range(1, left_gripper_path.shape[0]):
-            region = np.linspace(
-                left_gripper_path[gripper_step - 1],
-                left_gripper_path[gripper_step],
-                left_gripper_step[gripper_step] + 1,
-            )[1:]
-            left_gripper.extend(region.tolist())
-        left_gripper = np.asarray(left_gripper)
-
-        for control_idx in range(left_n_step):
-            if topp_left_flag:
-                self.robot.set_arm_joints(
-                    left_result["position"][control_idx],
-                    left_result["velocity"][control_idx],
-                    "left",
-                )
-            self.robot.set_gripper(left_gripper[control_idx], "left")
-            self._step_scene()
-            self._update_render()
-            if self.check_success():
-                self.eval_success = True
-                self.get_obs()
-                if self.eval_video_path is not None:
-                    self.eval_video_ffmpeg.stdin.write(
-                        self.now_obs["observation"]["head_camera"]["rgb"].tobytes()
-                    )
-                return
-
-        self._update_render()
-        if self.render_freq:
-            self.viewer.render()
-
     def take_action(self, action, action_type:Literal['qpos', 'ee']='qpos'):  # action_type: qpos or ee
         if self.take_action_cnt == self.step_lim or self.eval_success:
             return
@@ -1944,7 +1789,7 @@ class Base_Task(gym.Env):
             self.viewer.render()
 
         if self.single_arm_mode:
-            self._take_single_action(action, action_type=action_type)
+            self._take_single_arm_action(action, action_type=action_type)
             return
 
         actions = np.array([action])
@@ -2001,22 +1846,29 @@ class Base_Task(gym.Env):
                     pos = np.repeat(arm_path[1:2], 15, axis=0)
                     vel = np.zeros_like(pos)
                     return pos, vel
+                dt = float(self.scene.get_timestep())
                 try:
-                    _, pos, vel, _, _ = planner.TOPP(arm_path, 1 / 250, verbose=True)
+                    _, pos, vel, _, _ = planner.TOPP(arm_path, dt, verbose=False)
                     pos, vel = np.asarray(pos), np.asarray(vel)
                     if pos.ndim == 2 and len(pos) > 0 and vel.shape == pos.shape and np.isfinite(pos).all() and np.isfinite(vel).all():
                         return pos, vel
-                except Exception:
-                    pass
-                if arm_path.shape[0] == 2 and np.isfinite(arm_path).all():
-                    mplib_planner = getattr(planner, "planner", planner)
-                    return self._parameterize_two_point_qpos(
-                        arm_path[0],
-                        arm_path[1],
-                        mplib_planner.joint_vel_limits,
-                        mplib_planner.joint_acc_limits,
-                        step=1 / 250,
-                    )
+                except Exception as exc:
+                    if arm_path.shape[0] == 2 and np.isfinite(arm_path).all():
+                        mplib_planner = getattr(planner, "planner", planner)
+                        pos, vel = rest_to_rest_path(
+                            arm_path[0],
+                            arm_path[1],
+                            mplib_planner.joint_vel_limits,
+                            mplib_planner.joint_acc_limits,
+                            dt=dt,
+                        )
+                        self.action_interpolation_fallbacks += 1
+                        logging.warning(
+                            "Dual-arm TOPP failed at action %d (%s); using bounded quintic interpolation",
+                            self.take_action_cnt,
+                            exc,
+                        )
+                        return pos, vel
                 raise RuntimeError("Arm TOPP failed")
 
             try:
@@ -2139,6 +1991,79 @@ class Base_Task(gym.Env):
         if self.render_freq:  # UI
             self.viewer.render()
 
+
+    def _take_single_arm_action(self, action, action_type: Literal['qpos', 'ee'] = "qpos"):
+        """Execute one single-arm target without commanding the right-side alias."""
+        action = np.asarray(action, dtype=np.float64).reshape(-1)
+        current = np.asarray(self.robot.get_left_arm_jointState(), dtype=np.float64)
+        expected_dim = current.shape[0] if action_type == "qpos" else 8
+        if action_type not in ("qpos", "ee"):
+            raise ValueError(f"Unsupported action_type: {action_type}")
+        if action.shape != (expected_dim,) or not np.isfinite(action).all():
+            raise ValueError(f"Expected finite single-arm action with shape {(expected_dim,)}, got {action}")
+        if action_type == "qpos":
+            target_qpos = action[:-1].copy()
+            arm_joints = getattr(self.robot, "left_arm_joints", None)
+            if arm_joints is not None and len(arm_joints) == len(target_qpos):
+                limits = np.asarray([joint.get_limits()[0] for joint in arm_joints], dtype=np.float64)
+                valid = limits[:, 0] <= limits[:, 1]
+                low = np.where(valid, limits[:, 0], -np.inf)
+                high = np.where(valid, limits[:, 1], np.inf)
+                clipped = np.clip(target_qpos, low, high)
+                if not np.allclose(clipped, target_qpos, atol=1e-6, rtol=0):
+                    logging.warning(
+                        "Clipping out-of-range single-arm joint target at action %d",
+                        self.take_action_cnt,
+                    )
+                target_qpos = clipped
+            path = np.stack([current[:-1], target_qpos])
+            if np.max(np.abs(path[1] - path[0])) < 1e-6:
+                positions = np.repeat(path[1:2], 15, axis=0)
+                velocities = np.zeros_like(positions)
+            else:
+                dt = float(self.scene.get_timestep())
+                try:
+                    _, positions, velocities, _, _ = self.robot.left_mplib_planner.TOPP(
+                        path, dt, verbose=False
+                    )
+                    if len(positions) == 0:
+                        raise RuntimeError("TOPP returned an empty trajectory")
+                except Exception as exc:
+                    planner = self.robot.left_mplib_planner.planner
+                    positions, velocities = rest_to_rest_path(
+                        path[0], path[1], planner.joint_vel_limits, planner.joint_acc_limits,
+                        dt=dt,
+                    )
+                    self.action_interpolation_fallbacks += 1
+                    logging.warning(
+                        "TOPP failed at action %d (%s); using bounded quintic interpolation",
+                        self.take_action_cnt,
+                        exc,
+                    )
+            apply_arm = True
+            n_step = len(positions)
+        else:
+            left_result = self.robot.left_plan_path(action[:-1])
+            apply_arm = left_result["status"] == "Success"
+            positions = left_result["position"] if apply_arm else []
+            velocities = left_result["velocity"] if apply_arm else []
+            n_step = len(positions) if apply_arm else 50
+        grippers = np.linspace(current[-1], np.clip(action[-1], 0, 1), n_step + 1)[1:]
+        for control_idx in range(n_step):
+            if apply_arm:
+                self.robot.set_arm_joints(positions[control_idx], velocities[control_idx], "left")
+            self.robot.set_gripper(grippers[control_idx], "left")
+            self._step_scene()
+            self._update_render()
+            if self.check_success():
+                self.eval_success = True
+                self.get_obs()
+                if self.eval_video_path is not None:
+                    self.eval_video_ffmpeg.stdin.write(self.now_obs["observation"]["head_camera"]["rgb"].tobytes())
+                return
+        self._update_render()
+        if self.render_freq:
+            self.viewer.render()
 
     def save_camera_images(self, task_name, step_name, generate_num_id, save_dir="./camera_images"):
         """
