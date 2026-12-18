@@ -11,6 +11,14 @@ class put_bottles_dustbin(Base_Task):
 
     def load_actors(self):
         pose_lst = []
+        if self.robot_type == 'origami-v2':
+            for _ in range(500):
+                positions = np.random.uniform([-0.19, -0.105], [0.19, -0.015], (3, 2))
+                distances = np.linalg.norm(positions - np.roll(positions, 1, axis=0), axis=1)
+                if np.min(distances) >= 0.13 and np.min(np.abs(positions[:, 0])) >= 0.025:
+                    break
+            else:
+                raise UnStableError('Unable to separate bottles in the workspace')
 
         def create_bottle(model_id):
             bottle_pose = rand_pose(
@@ -22,6 +30,9 @@ class put_bottles_dustbin(Base_Task):
             )
             tag = True
             gen_lim = 100
+            if self.robot_type == 'origami-v2':
+                bottle_pose.p = [*positions[len(pose_lst)], bottle_pose.p[2]]
+                tag = False
             i = 1
             while tag and i < gen_lim:
                 tag = False
@@ -62,7 +73,7 @@ class put_bottles_dustbin(Base_Task):
 
         self.dustbin = create_actor(
             self.scene,
-            pose=sapien.Pose([-0.45, 0, 0], [0.5, 0.5, 0.5, 0.5]),
+            pose=sapien.Pose([-0.45, -0.055 if self.robot_type == 'origami-v2' else 0, 0], [0.5, 0.5, 0.5, 0.5]),
             modelname="011_dustbin",
             convex=True,
             is_static=True,
@@ -158,7 +169,7 @@ class put_bottles_dustbin(Base_Task):
         if self.robot_type == "origami-v2":
             # Keep the three releases apart inside the near side of the bin.
             deposited = sum(b.get_pose().p[2] < 0.7 for b in self.bottles)
-            target[:2] = [(-0.37, -0.05), (-0.37, -0.15), (-0.36, 0.05)][min(deposited, 2)]
+            target[:2] = [(-0.34, -0.07), (-0.34, -0.17), (-0.34, 0.03)][min(deposited, 2)]
         turn = 1.25 if arm == right else 0.55
         side, route = self._origami_upright_place(
             bottle, left, target, [turn + d for d in (0., -0.25, 0.25, -0.5, 0.5)], approach=0.025)

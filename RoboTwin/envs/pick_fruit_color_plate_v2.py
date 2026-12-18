@@ -9,6 +9,7 @@ from .pick_fruit_color_plate import (
     PLATE_FOOTPRINT,
     RELEASE_GAP,
     _CollectionContactGuard,
+    origami_layout,
     pick_fruit_color_plate,
 )
 from .utils import UnStableError
@@ -55,9 +56,11 @@ def _wrist_within_limits_v2(q_traj):
     )
 
 
-def sample_layout_v2():
+def sample_layout_v2(origami=False):
     radii = {color: PLATE_FOOTPRINT for color in PLATE_COLORS}
     radii.update({name: FRUIT_WIDTH_M[name] / 2 + 0.004 for name in FRUIT_NAMES_V2})
+    if origami:
+        return origami_layout(radii, CLEARANCE_V2)
     for _ in range(80):
         layout = {}
         for key in sorted(radii, key=radii.get, reverse=True):
@@ -121,7 +124,7 @@ class pick_fruit_color_plate_v2(pick_fruit_color_plate):
 
     def load_actors(self):
         colors = list(PLATE_COLORS)
-        layout = sample_layout_v2()
+        layout = sample_layout_v2(self.robot_type == 'origami-v2')
         self.plates = {color: self._create_plate(layout[color], color) for color in colors}
         self.fruits = {}
         self.info_assets = {}

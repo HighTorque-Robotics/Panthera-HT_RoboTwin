@@ -20,6 +20,7 @@ try:
         MotionGen,
         MotionGenConfig,
         MotionGenPlanConfig,
+        MotionGenStatus,
         PoseCostMetric,
     )
     from curobo.util import logger
@@ -164,6 +165,11 @@ try:
                 plan_config.pose_cost_metric = pose_cost_metric
 
             result = self.motion_gen.plan_single(start_joint_states, goal_pose_of_ee, plan_config)
+            if (self.origami_peer is not None and not result.success.item()
+                    and result.status in (MotionGenStatus.IK_FAIL, MotionGenStatus.FINETUNE_TRAJOPT_FAIL)):
+                retry = MotionGenPlanConfig(max_attempts=4, num_trajopt_seeds=4,
+                                            pose_cost_metric=plan_config.pose_cost_metric)
+                result = self.motion_gen.plan_single(start_joint_states, goal_pose_of_ee, retry)
 
             # output
             res_result = dict()

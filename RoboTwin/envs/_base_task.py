@@ -1,5 +1,6 @@
 import os
 import re
+from itertools import islice
 import sapien.core as sapien
 from sapien.render import clear_cache as sapien_clear_cache
 from sapien.utils.viewer import Viewer
@@ -14,6 +15,7 @@ from collections import OrderedDict
 import torch, random
 
 from .utils import *
+from .utils.origami_workspace import active_task
 import math
 from .robot import Robot
 from .robot.trajectory import rest_to_rest_path
@@ -151,7 +153,12 @@ class Base_Task(gym.Env):
         self.render_freq = render_freq
 
         self.robot.set_origin_endpose()
-        self.load_actors()
+        token = active_task.set(self.task_name) if self.robot_type == "origami-v2" else None
+        try:
+            self.load_actors()
+        finally:
+            if token is not None:
+                active_task.reset(token)
 
         if self.cluttered_table:
             self.get_cluttered_table()
@@ -899,6 +906,17 @@ class Base_Task(gym.Env):
         }
         self.take_dense_action(control_seq, save_freq=save_freq)
 
+    def _plan_approach(self, plan, pose, constraint, fallback):
+        result = plan(pose, constraint_pose=constraint)
+        if self.robot_type == 'origami-v2' and fallback and result['status'] != 'Success':
+            goal, choices = fallback
+            for alternative, contact in choices:
+                result = plan(alternative, constraint_pose=constraint)
+                if result['status'] == 'Success':
+                    goal.target_pose = contact
+                    break
+        return result
+
     def left_move_to_pose(
         self,
         pose,
@@ -906,6 +924,7 @@ class Base_Task(gym.Env):
         use_point_cloud=False,
         use_attach=False,
         save_freq=-1,
+        fallback=None,
     ):
         """
         Interpolative planning with screw motion.
@@ -920,7 +939,7 @@ class Base_Task(gym.Env):
             pose = pose.p.tolist() + pose.q.tolist()
 
         if self.need_plan:
-            left_result = self.robot.left_plan_path(pose, constraint_pose=constraint_pose)
+            left_result = self._plan_approach(self.robot.left_plan_path, pose, constraint_pose, fallback)
             self.left_joint_path.append(deepcopy(left_result))
         else:
             left_result = deepcopy(self.left_joint_path[self.left_cnt])
@@ -939,6 +958,7 @@ class Base_Task(gym.Env):
         use_point_cloud=False,
         use_attach=False,
         save_freq=-1,
+        fallback=None,
     ):
         """
         Interpolative planning with screw motion.
@@ -953,7 +973,7 @@ class Base_Task(gym.Env):
             pose = pose.p.tolist() + pose.q.tolist()
 
         if self.need_plan:
-            right_result = self.robot.right_plan_path(pose, constraint_pose=constraint_pose)
+            right_result = self._plan_approach(self.robot.right_plan_path, pose, constraint_pose, fallback)
             self.right_joint_path.append(deepcopy(right_result))
         else:
             right_result = deepcopy(self.right_joint_path[self.right_cnt])
@@ -974,6 +994,8 @@ class Base_Task(gym.Env):
         use_point_cloud=False,
         use_attach=False,
         save_freq=-1,
+        left_fallback=None,
+        right_fallback=None,
     ):
         """
         Interpolative planning with screw motion.
@@ -990,8 +1012,8 @@ class Base_Task(gym.Env):
             right_target_pose = (right_target_pose.p.tolist() + right_target_pose.q.tolist())
         save_freq = self.save_freq if save_freq == -1 else save_freq
         if self.need_plan:
-            left_result = self.robot.left_plan_path(left_target_pose, constraint_pose=left_constraint_pose)
-            right_result = self.robot.right_plan_path(right_target_pose, constraint_pose=right_constraint_pose)
+            left_result = self._plan_approach(self.robot.left_plan_path, left_target_pose, left_constraint_pose, left_fallback)
+            right_result = self._plan_approach(self.robot.right_plan_path, right_target_pose, right_constraint_pose, right_fallback)
             self.left_joint_path.append(deepcopy(left_result))
             self.right_joint_path.append(deepcopy(right_result))
         else:
@@ -1117,6 +1139,8 @@ class Base_Task(gym.Env):
                     right_target_pose=right.target_pose,
                     left_constraint_pose=left.args.get("constraint_pose"),
                     right_constraint_pose=right.args.get("constraint_pose"),
+                    left_fallback=left.args.get('grasp_fallback'),
+                    right_fallback=right.args.get('grasp_fallback'),
                 )
                 if self.plan_success is False:
                     return False
@@ -1133,6 +1157,7 @@ class Base_Task(gym.Env):
                         control_seq["left_arm"] = self.left_move_to_pose(
                             pose=left.target_pose,
                             constraint_pose=left.args.get("constraint_pose"),
+                            fallback=left.args.get('grasp_fallback'),
                         )
                     else:  # left.action == 'gripper'
                         control_seq["left_gripper"] = self.set_gripper(left_pos=left.target_gripper_pos, set_tag="left")
@@ -1144,6 +1169,7 @@ class Base_Task(gym.Env):
                         control_seq["right_arm"] = self.right_move_to_pose(
                             pose=right.target_pose,
                             constraint_pose=right.args.get("constraint_pose"),
+                            fallback=right.args.get('grasp_fallback'),
                         )
                     else:  # right.action == 'gripper'
                         control_seq["right_gripper"] = self.set_gripper(right_pos=right.target_gripper_pos,
@@ -1400,7 +1426,13 @@ class Base_Task(gym.Env):
         except Exception:
             return float("inf")
 
-    def _choose_reachable_grasp(self, actor, arm_tag, pre_dis, target_dis, contact_point_id):
+    def _choose_reachable_grasp(self, actor, arm_tag, pre_dis, target_dis, contact_point_id, *, ranked=False):
+        choices = self._ranked_grasps(actor, arm_tag, pre_dis, target_dis, contact_point_id)
+        if ranked and self.robot_type == "origami-v2":
+            return islice(choices, 4)
+        return next(choices, (None, None))
+
+    def _ranked_grasps(self, actor, arm_tag, pre_dis, target_dis, contact_point_id):
         """Keep the contact's closing axis and check both ends of the approach."""
         side = str(arm_tag)
         planner = getattr(self.robot, side + "_planner")
@@ -1438,6 +1470,8 @@ class Base_Task(gym.Env):
                     clearance = 0.745 + self.table_z_bias
                     if self.robot_type == "origami-v2" and self.task_name == "grab_roller":
                         clearance += 0.002
+                    if self.robot_type == "origami-v2" and self.task_name == "put_object_cabinet":
+                        clearance += 0.008 + 0.05 * abs(frame[2, 1])
                     if self.robot_type == "origami-v2" and self.task_name == "place_burger_fries":
                         # Account for the vertical projection of the open half-span.
                         clearance += 0.10 * abs(frame[2, 1])
@@ -1485,14 +1519,14 @@ class Base_Task(gym.Env):
                 if path["status"] != "Success":
                     continue
                 if pre == goal:
-                    return pre, goal
+                    yield pre, goal
+                    continue
                 start_q = qpos.copy()
                 start_q[indices] = path["position"][-1]
                 tool = self.robot._trans_from_gripper_to_endlink(goal, arm_tag)
                 path = planner.plan_path(start_q, tool, constraint_pose=[1, 1, 1, 0, 0, 0], arms_tag=side)
                 if path["status"] == "Success":
-                    return pre, goal
-        return None, None
+                    yield pre, goal
 
     def choose_grasp_pose(
         self,
@@ -1574,13 +1608,17 @@ class Base_Task(gym.Env):
                     Action(execution_arm_tag, "close", target_gripper_pos=gripper_pos),
                 ]
 
-        pre_grasp_pose, grasp_pose = self.choose_grasp_pose(
-            actor,
-            arm_tag=logical_arm_tag,
-            pre_dis=pre_grasp_dis,
-            target_dis=grasp_dis,
-            contact_point_id=contact_point_id,
-        )
+        alternatives = None
+        if (self.robot_type == "origami-v2" and type(self).choose_grasp_pose is Base_Task.choose_grasp_pose
+                and self.robot.grasp_approach and pre_grasp_dis != grasp_dis
+                and actor.get_name() not in self.robot.grasp_approach.get("legacy_contacts", ())):
+            alternatives = self._choose_reachable_grasp(
+                actor, logical_arm_tag, pre_grasp_dis, grasp_dis, contact_point_id, ranked=True)
+            pre_grasp_pose, grasp_pose = next(alternatives, (None, None))
+        else:
+            pre_grasp_pose, grasp_pose = self.choose_grasp_pose(
+                actor, arm_tag=logical_arm_tag, pre_dis=pre_grasp_dis, target_dis=grasp_dis,
+                contact_point_id=contact_point_id)
         if pre_grasp_pose is None or grasp_pose is None:
             raise UnStableError(
                 f"No valid grasp pose for actor={actor.get_name()}, arm={logical_arm_tag}, "
@@ -1592,16 +1630,11 @@ class Base_Task(gym.Env):
                 Action(execution_arm_tag, "close", target_gripper_pos=gripper_pos),
             ]
         else:
-            return execution_arm_tag, [
-                Action(execution_arm_tag, "move", target_pose=pre_grasp_pose),
-                Action(
-                    execution_arm_tag,
-                    "move",
-                    target_pose=grasp_pose,
-                    constraint_pose=[1, 1, 1, 0, 0, 0],
-                ),
-                Action(execution_arm_tag, "close", target_gripper_pos=gripper_pos),
-            ]
+            pre = Action(execution_arm_tag, "move", target_pose=pre_grasp_pose)
+            goal = Action(execution_arm_tag, "move", target_pose=grasp_pose, constraint_pose=[1, 1, 1, 0, 0, 0])
+            if alternatives is not None:
+                pre.args["grasp_fallback"] = (goal, alternatives)
+            return execution_arm_tag, [pre, goal, Action(execution_arm_tag, "close", target_gripper_pos=gripper_pos)]
 
     def get_place_pose(
         self,

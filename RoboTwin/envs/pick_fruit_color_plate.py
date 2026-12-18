@@ -37,11 +37,38 @@ PLATE_COLORS = {
 PLATE_FOOTPRINT = 0.098
 CLEARANCE = 0.025
 
-def sample_layout():
+
+def origami_layout(radii, clearance):
+    keys = sorted(radii, key=radii.get, reverse=True)
+    sizes = np.array([radii[key] for key in keys])
+    gaps = sizes[:, None] + sizes + clearance + 0.001
+    np.fill_diagonal(gaps, 0)
+    front_plate = np.random.randint(3)
+    for attempt in range(20):
+        points = np.random.uniform([-0.3, -0.12], [0.3, 0.08], (64, len(keys), 2))
+        for _ in range(120):
+            points[:, :, 1] = np.clip(points[:, :, 1], -0.158 + sizes, 0.08)
+            if attempt < 4:
+                points[:, front_plate, 1] = np.minimum(points[:, front_plate, 1], -0.01)
+            extent = 0.348 + 0.59 * points[:, :, 1] - 1.18 * sizes
+            extent = np.minimum(extent, 0.34)
+            points[:, :, 0] = np.clip(points[:, :, 0], -extent, extent)
+            delta = points[:, :, None] - points[:, None, :]
+            distance = np.linalg.norm(delta, axis=-1)
+            overlap = np.maximum(gaps - distance, 0)
+            valid = overlap.max(axis=(1, 2)) < 0.0009
+            if valid.any():
+                return dict(zip(keys, points[valid.argmax()]))
+            points += 0.6 * (delta * (overlap / np.maximum(distance, 1e-8))[..., None]).sum(axis=2)
+    raise RuntimeError('No separated fruit layout in the Origami workspace')
+
+def sample_layout(origami=False):
     # Place larger footprints first; retry the whole layout if a late object
     # cannot fit. Keys identify objects, not slots; both axes vary every time.
     radii = {color: PLATE_FOOTPRINT for color in PLATE_COLORS}
     radii.update({name: width / 2 + 0.004 for name, width in FRUIT_WIDTH_M.items()})
+    if origami:
+        return origami_layout(radii, CLEARANCE)
     for _ in range(40):
         layout = {}
         for key in sorted(radii, key=radii.get, reverse=True):
@@ -176,7 +203,7 @@ class pick_fruit_color_plate(RecordedHomeMixin, Base_Task):
 
     def load_actors(self):
         colors = list(PLATE_COLORS)
-        layout = sample_layout()
+        layout = sample_layout(self.robot_type == 'origami-v2')
         self.plates = {color: self._create_plate(layout[color], color) for color in colors}
         self.fruits = {}
         self.info_assets = {}

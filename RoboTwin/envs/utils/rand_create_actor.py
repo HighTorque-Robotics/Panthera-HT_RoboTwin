@@ -3,6 +3,7 @@ import numpy as np
 import transforms3d as t3d
 import sapien.physx as sapienp
 from .create_actor import *
+from .origami_workspace import workspace_limits
 
 
 def rand_pose(
@@ -21,6 +22,7 @@ def rand_pose(
     if len(zlim) < 2 or zlim[1] < zlim[0]:
         zlim = np.array([zlim[0], zlim[0]])
 
+    xlim, ylim = workspace_limits(xlim, ylim)
     x = np.random.uniform(xlim[0], xlim[1])
     y = np.random.uniform(ylim[0], ylim[1])
 

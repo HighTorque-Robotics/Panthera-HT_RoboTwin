@@ -111,7 +111,10 @@ class put_object_cabinet(Base_Task):
                             break
                     if len(poses) != 5:
                         continue
-                    self.move((arm, [Action(arm, "move", target_pose=p) for p in poses[:2]] + [Action(arm, "close")]))
+                    approach = [Action(arm, "move", target_pose=point) for point in poses[:2]]
+                    if self.robot_type == "origami-v2":
+                        approach[1].args["constraint_pose"] = [1, 1, 1, 0, 0, 0]
+                    self.move((arm, approach + [Action(arm, "close")]))
                     for point in poses[2:]:
                         self.move(self.move_to_pose(arm, point.tolist()))
                     if self.plan_success and self.cabinet.get_functional_point(0)[1] > 0.025:

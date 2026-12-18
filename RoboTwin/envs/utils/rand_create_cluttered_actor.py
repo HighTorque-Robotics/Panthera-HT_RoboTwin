@@ -3,6 +3,7 @@ import numpy as np
 import transforms3d as t3d
 import sapien.physx as sapienp
 from .create_actor import *
+from .origami_workspace import workspace_limits
 
 import re
 import json
@@ -144,6 +145,7 @@ def rand_pose_cluttered(
     if len(zlim) < 2 or zlim[1] < zlim[0]:
         zlim = np.array([zlim[0], zlim[0]])
 
+    xlim, ylim = workspace_limits(xlim, ylim)
     times = 0
     while True:
         times += 1
