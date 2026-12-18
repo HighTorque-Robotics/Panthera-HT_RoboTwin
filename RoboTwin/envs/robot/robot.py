@@ -29,6 +29,11 @@ class Robot:
 
         self.arm_mode = kwargs.get("arm_mode", "dual")
         self.single_arm_mode = self.arm_mode == "single"
+        self.single_arm_time_dilation = kwargs.get("single_arm_time_dilation") if self.single_arm_mode else None
+        if self.single_arm_time_dilation is not None:
+            self.single_arm_time_dilation = float(self.single_arm_time_dilation)
+            if not 0 < self.single_arm_time_dilation <= 1:
+                raise ValueError("single_arm_time_dilation must be in (0, 1]")
 
         self.left_js = None
         self.right_js = None
@@ -550,6 +555,7 @@ class Robot:
                 trans_target_pose,
                 constraint_pose=constraint_pose,
                 arms_tag="left",
+                time_dilation_factor=self.single_arm_time_dilation,
             )
 
     def right_plan_path(

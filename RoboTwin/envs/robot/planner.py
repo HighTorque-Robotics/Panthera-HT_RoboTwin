@@ -15,16 +15,9 @@ try:
     from curobo.types.math import Pose as CuroboPose
     import time
     from curobo.types.robot import JointState
-    from curobo.wrap.reacher.motion_gen import (
-        MotionGen,
-        MotionGenConfig,
-        MotionGenPlanConfig,
-        PoseCostMetric,
-    )
     from curobo.util import logger
     import torch
     import yaml
-    from curobo.util import logger
     logger.setup_logger(level="error", logger_name="curobo")
 
     class CuroboPlanner:
@@ -36,6 +29,8 @@ try:
             all_joints,
             yml_path=None,
         ):
+            from curobo.wrap.reacher.motion_gen import MotionGen, MotionGenConfig
+
             super().__init__()
             ta.setup_logging("CRITICAL")  # hide logging
             logger.setup_logger(level="error", logger_name="'curobo")
@@ -96,7 +91,10 @@ try:
             target_gripper_pose,
             constraint_pose=None,
             arms_tag=None,
-        ):  
+            time_dilation_factor=None,
+        ):
+            from curobo.wrap.reacher.motion_gen import MotionGenPlanConfig, PoseCostMetric
+
             world_base_pose = np.concatenate([
                 np.array(self.robot_origion_pose.p),
                 np.array(self.robot_origion_pose.q),
@@ -132,7 +130,7 @@ try:
                 joint_names=self.active_joints_name,
             )
             # plan
-            plan_config = MotionGenPlanConfig(max_attempts=10)
+            plan_config = MotionGenPlanConfig(max_attempts=10, time_dilation_factor=time_dilation_factor)
             if constraint_pose is not None:
                 pose_cost_metric = PoseCostMetric(
                     hold_partial_pose=True,
@@ -173,6 +171,8 @@ try:
                   where n is number of target poses, m is number of waypoints, l is number of joints
                 - result['velocity']: numpy array of joint velocities with same shape as position
             """
+
+            from curobo.wrap.reacher.motion_gen import MotionGenPlanConfig, PoseCostMetric
 
             num_poses = len(target_gripper_pose_list)
             # transformation from world to arm's base

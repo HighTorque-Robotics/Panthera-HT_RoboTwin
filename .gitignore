@@ -22,7 +22,12 @@ RoboTwin/assets/*
 !RoboTwin/assets/embodiments/
 RoboTwin/assets/*.zip
 RoboTwin/assets/background_texture/
-RoboTwin/assets/objects/
+!RoboTwin/assets/objects/
+RoboTwin/assets/objects/*
+!RoboTwin/assets/objects/peg_in_hole_hole/
+!RoboTwin/assets/objects/peg_in_hole_hole/**
+!RoboTwin/assets/objects/peg_in_hole_peg/
+!RoboTwin/assets/objects/peg_in_hole_peg/**
 RoboTwin/assets/embodiments/*
 
 # Local tooling and generated media

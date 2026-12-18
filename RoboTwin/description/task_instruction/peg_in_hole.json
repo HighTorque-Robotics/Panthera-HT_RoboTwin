@@ -1,0 +1,20 @@
+{
+  "full_description": "Pick up the peg and seat it upright in the hole.",
+  "schema": "{A} is the peg and {B} is the hole.",
+  "seen": [
+    "Pick up {A} and insert it into {B}.",
+    "Place {A} in {B}.",
+    "Lift {A} and lower it into {B}.",
+    "Fit {A} into {B}.",
+    "Line up {A} with {B} and slide it in.",
+    "Set {A} upright in {B}."
+  ],
+  "unseen": [
+    "Grasp {A} by the handle and guide it into {B}.",
+    "Center {A} over {B} and lower it until seated.",
+    "Slide the narrow end of {A} into {B}.",
+    "Pick {A} up and slot it into {B}.",
+    "Move {A} above {B} and insert it straight down.",
+    "Seat {A} fully inside {B}."
+  ]
+}

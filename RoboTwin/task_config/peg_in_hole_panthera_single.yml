@@ -1,0 +1,49 @@
+arm_mode: single
+embodiment: [panthera-6dof]
+single_arm_time_dilation: 0.5
+render_freq: 0
+render_spp: 32
+render_path_depth: 8
+render_denoiser: none
+episode_num: 300
+use_seed: false
+save_freq: 15
+language_num: 6
+domain_randomization:
+  random_background: true
+  cluttered_table: false
+  clean_background_rate: 0.3  # Governs wall texture; tabletop is always dark cloth via dark_table_rate.
+  dark_table_rate: 1.0  # Calibrated to real manual-exposure black tablecloth (top & wrist sRGB ~35-63).
+  random_head_camera_dis: 0.03
+  random_head_camera_rot_deg: 1.5
+  random_table_height: 0
+  random_light: true
+  natural_light_only: true
+  crazy_random_light_rate: 0.0
+  object_color_jitter: true
+camera:
+  head_camera_type: D435I_RGB_480p
+  wrist_camera_type: D405_RGB_480p_REAL
+  # Calibrated 1:1 against live Deploy D435I (S/N 153122074552, fovy=43.13 deg, 70.9 cm above table, 65.6 deg pitch, front-right view).
+  head_camera_pose:
+    position: [0.2578, 0.0519, 1.4486]
+    forward: [-0.17331412, -0.37481572, -0.91075540]
+    left: [0.76227545, -0.63660290, 0.11693115]
+  collect_head_camera: true
+  collect_wrist_camera: true
+data_type:
+  rgb: true
+  third_view: false
+  depth: false
+  pointcloud: false
+  observer: false
+  endpose: true
+  qpos: true
+  mesh_segmentation: false
+  actor_segmentation: false
+pcd_down_sample_num: 1024
+pcd_crop: true
+save_path: ./data
+clear_cache_freq: 1
+collect_data: true
+eval_video_log: true

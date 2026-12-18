@@ -1,3 +1,4 @@
+from functools import lru_cache
 import sapien.core as sapien
 import numpy as np
 import transforms3d as t3d
@@ -9,6 +10,7 @@ import json
 from pathlib import Path
 
 
+@lru_cache(maxsize=1)
 def get_all_cluttered_objects():
     cluttered_objects_info = {}
     cluttered_objects_name = []
@@ -87,11 +89,9 @@ def get_all_cluttered_objects():
     return cluttered_objects_info, cluttered_objects_name, same_obj
 
 
-cluttered_objects_info, cluttered_objects_list, same_obj = get_all_cluttered_objects()
-
-
 def get_available_cluttered_objects(entity_on_scene: list):
-    global cluttered_objects_info, cluttered_objects_list, same_obj
+    # Only tasks requesting clutter need the downloaded Objaverse catalog.
+    cluttered_objects_info, cluttered_objects_list, same_obj = get_all_cluttered_objects()
 
     model_in_use = []
     for entity_name in entity_on_scene:
