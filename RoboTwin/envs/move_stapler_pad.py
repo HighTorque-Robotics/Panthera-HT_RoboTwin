@@ -83,25 +83,45 @@ class move_stapler_pad(Base_Task):
         # Create target pose by combining target position with default quaternion orientation
         self.pad_pose = self.pad.get_pose().p.tolist() + [0.707, 0, 0, 0.707]
 
+    def _origami_place(self, arm):
+        # The long axis must follow the pad. Both end-for-end orientations
+        # preserve that alignment, but one can force the wrist into the torso.
+        for axis in ([0, 1, 0], [0, -1, 0]):
+            placement = self.place_actor(
+                self.stapler, arm_tag=arm, target_pose=self.pad_pose,
+                constrain="align", align_axis=axis, pre_dis_axis=[0.0, 0.0, -1.0],
+                pre_dis=0.055, dis=0.004,
+            )
+            if not self.need_plan or not self.plan_success:
+                break
+            tools = [self.robot._trans_from_gripper_to_endlink(step.target_pose, arm)
+                     for step in placement[1][:2]]
+            if all(getattr(self.robot, f"{arm}_planner").reachable(tools)):
+                break
+        self.move(placement)
+
     def play_once(self):
         # Determine which arm to use based on stapler's position (right if on positive x, left otherwise)
         arm_tag = ArmTag("right" if self.stapler.get_pose().p[0] > 0 else "left")
 
         # Grasp the stapler with specified arm
-        self.move(self.grasp_actor(self.stapler, arm_tag=arm_tag, pre_grasp_dis=0.1))
-        # Move the arm upward by 0.1 meters along z-axis
-        self.move(self.move_by_displacement(arm_tag, z=0.1, move_axis="arm"))
-
-        # Place the stapler at target pose with alignment constraint
-        self.move(
-            self.place_actor(
-                self.stapler,
-                target_pose=self.pad_pose,
-                arm_tag=arm_tag,
-                pre_dis=0.1,
-                dis=0.0,
-                constrain="align",
-            ))
+        if self.robot_type == "origami-v2":
+            self.move(self.grasp_actor(self.stapler, arm_tag=arm_tag, pre_grasp_dis=0.06,
+                                       grasp_dis=0.005, gripper_pos=0.15))
+            self.move(self.move_by_displacement(arm_tag, z=0.065))
+            self._origami_place(arm_tag)
+        else:
+            self.move(self.grasp_actor(self.stapler, arm_tag=arm_tag, pre_grasp_dis=0.1))
+            self.move(self.move_by_displacement(arm_tag, z=0.1, move_axis="arm"))
+            self.move(
+                self.place_actor(
+                    self.stapler,
+                    target_pose=self.pad_pose,
+                    arm_tag=arm_tag,
+                    pre_dis=0.1,
+                    dis=0.0,
+                    constrain="align",
+                ))
 
         self.info["info"] = {
             "{A}": f"048_stapler/base{self.stapler_id}",

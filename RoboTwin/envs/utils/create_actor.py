@@ -576,7 +576,12 @@ def create_actor(
     mesh = builder.build(name=modelname)
     mesh.set_name(modelname)
     mesh.set_pose(pose)
-    return Actor(mesh, model_data)
+    scale_inertia = (
+        getattr(owner, "robot_type", None) == "origami-v2" and modelname == "001_bottle"
+        and owner.task_name in {"pick_dual_bottles", "pick_diverse_bottles", "shake_bottle",
+                                "shake_bottle_horizontally"}
+    )
+    return Actor(mesh, model_data, scale_inertia=scale_inertia)
 
 
 # create urdf model

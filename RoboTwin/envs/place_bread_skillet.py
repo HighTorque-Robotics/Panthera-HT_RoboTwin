@@ -2,6 +2,7 @@ from ._base_task import Base_Task
 from .utils import *
 import sapien
 import glob
+import transforms3d as t3d
 
 
 class place_bread_skillet(Base_Task):
@@ -62,21 +63,36 @@ class place_bread_skillet(Base_Task):
         # Determine which arm to use based on skillet position (right if on positive x, left otherwise)
         arm_tag = ArmTag("right" if self.skillet.get_pose().p[0] > 0 else "left")
 
+        origami = self.robot_type == "origami-v2"
         # Grasp the skillet and bread simultaneously with dual arms
         self.move(
-            self.grasp_actor(self.skillet, arm_tag=arm_tag, pre_grasp_dis=0.07, gripper_pos=0),
-            self.grasp_actor(self.bread, arm_tag=arm_tag.opposite, pre_grasp_dis=0.07, gripper_pos=0),
+            self.grasp_actor(self.skillet, arm_tag=arm_tag, pre_grasp_dis=0.07, gripper_pos=0.095 if origami else 0),
+            self.grasp_actor(self.bread, arm_tag=arm_tag.opposite, pre_grasp_dis=0.07, gripper_pos=0.30 if origami else 0),
         )
 
         # Lift both arms
         self.move(
-            self.move_by_displacement(arm_tag=arm_tag, z=0.1, move_axis="arm"),
-            self.move_by_displacement(arm_tag=arm_tag.opposite, z=0.1),
+            self.move_by_displacement(arm_tag, z=0.07 if origami else 0.1, move_axis="world" if origami else "arm"),
+            self.move_by_displacement(arm_tag=arm_tag.opposite, z=0.13 if origami else 0.1),
         )
 
         # Define a custom target pose for the skillet based on its side (left or right)
         target_pose = self.get_arm_pose(arm_tag=arm_tag)
-        if arm_tag == "left":
+        if origami:
+            # Abort before transferring if either hand missed or lost its grasp.
+            if not self.plan_success or min(self.skillet.get_pose().p[2], self.bread.get_pose().p[2]) < 0.79 + self.table_z_bias:
+                self.plan_success = False
+                return self.info
+            center = self.skillet.get_functional_point(0, "pose").p
+            # Turn the handle toward the holding side and leave the middle clear.
+            goal = np.array([0., -0.035, 0.81 + self.table_z_bias])
+            handle = self.skillet.get_contact_point(0, "pose").p - center
+            yaw = np.arctan2(handle[0], -handle[1])
+            angle = (0.95 if arm_tag == "right" else -0.95) - yaw
+            rot = t3d.euler.euler2mat(0, 0, angle)
+            target_pose[:3] = goal + rot @ (target_pose[:3] - center)
+            target_pose[3:] = t3d.quaternions.mat2quat(rot @ t3d.quaternions.quat2mat(target_pose[3:]))
+        elif arm_tag == "left":
             # Set specific position and orientation for left arm
             target_pose[:2] = [-0.1, -0.05]
             target_pose[2] -= 0.05
@@ -100,9 +116,13 @@ class place_bread_skillet(Base_Task):
                 target_pose=target_pose,
                 arm_tag=arm_tag.opposite,
                 constrain="free",
-                pre_dis=0.05,
-                dis=0.05,
+                pre_dis_axis=[0., 0., -1.] if origami else "grasp",
+                pre_dis=0.07 if origami else 0.05,
+                dis=0.036 if origami else 0.05,
             ))
+
+        if origami:
+            self.delay(30)
 
         self.info["info"] = {
             "{A}": f"106_skillet/base{self.skillet_id}",

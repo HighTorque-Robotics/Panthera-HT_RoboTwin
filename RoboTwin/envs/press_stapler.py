@@ -31,16 +31,41 @@ class press_stapler(Base_Task):
         # Determine which arm to use based on stapler's position (left if negative x, right otherwise)
         arm_tag = ArmTag("left" if self.stapler.get_pose().p[0] < 0 else "right")
 
-        # Move arm to the overhead position of the stapler and close the gripper
-        self.move(self.grasp_actor(self.stapler, arm_tag=arm_tag, pre_grasp_dis=0.1, grasp_dis=0.1, contact_point_id=2))
-        self.move(self.close_gripper(arm_tag=arm_tag))
+        if self.robot_type == "origami-v2":
+            self._origami_press(arm_tag)
+        else:
+            # Move arm to the overhead position of the stapler and close the gripper
+            self.move(self.grasp_actor(self.stapler, arm_tag=arm_tag, pre_grasp_dis=0.1, grasp_dis=0.1, contact_point_id=2))
+            self.move(self.close_gripper(arm_tag=arm_tag))
 
-        # Move the stapler down slightly to press it
-        self.move(
-            self.grasp_actor(self.stapler, arm_tag=arm_tag, pre_grasp_dis=0.02, grasp_dis=0.02, contact_point_id=2))
+            # Move the stapler down slightly to press it
+            self.move(
+                self.grasp_actor(self.stapler, arm_tag=arm_tag, pre_grasp_dis=0.02, grasp_dis=0.02, contact_point_id=2))
 
         self.info["info"] = {"{A}": f"048_stapler/base{self.stapler_id}", "{a}": str(arm_tag)}
         return self.info
+
+    def _origami_press(self, arm):
+        # A closed fingertip can press from any yaw. Keep the same wrist
+        # orientation throughout the downward stroke.
+        point = np.asarray(self.stapler.get_contact_point(2)[:3])
+        delta = point - getattr(self.robot, f"{arm}_arm_joints")[1].global_pose.p
+        radial = np.arctan2(delta[1], delta[0])
+        for pitch in (1.25, 1.05, 0.85, 0.65, 0.45):
+            for yaw in (radial, np.pi / 2, radial + 0.45, radial - 0.45):
+                for roll in (0, np.pi):
+                    frame = t3d.euler.euler2mat(roll, pitch, yaw)
+                    q = t3d.quaternions.mat2quat(frame).tolist()
+                    tip = point - 0.14 * frame[:, 0]
+                    route = [(tip + [0, 0, dz]).tolist() + q for dz in (0.055, 0.)]
+                    tools = [self.robot._trans_from_gripper_to_endlink(p, arm) for p in route]
+                    if self.need_plan and not all(getattr(self.robot, f"{arm}_planner").reachable(tools)):
+                        continue
+                    self.move(self.close_gripper(arm))
+                    for pose in route:
+                        self.move(self.move_to_pose(arm, pose))
+                    return
+        self.plan_success = False
 
     def check_success(self):
         if self.stage_success_tag:

@@ -4,6 +4,24 @@ import sapien
 import math
 
 
+def _origami_grasp_prone_bottle(task, arm):
+    # Keep the closing axis across the bottle, clear of the neck and tabletop.
+    axis = t3d.quaternions.quat2mat(task.bottle.get_pose().q)[:, 1]
+    center = np.array(task.bottle.get_functional_point(0)[:3]) - 0.028 * axis
+    frame = t3d.euler.euler2mat(0, 1.21, np.arctan2(axis[1], axis[0]))
+    bias = task.robot.left_gripper_bias if arm == "left" else task.robot.right_gripper_bias
+
+    def pose(distance):
+        position = center - (0.12 - bias + distance) * frame[:, 0]
+        return position.tolist() + t3d.quaternions.mat2quat(frame).tolist()
+
+    return arm, [
+        Action(arm, "move", target_pose=pose(0.08)),
+        Action(arm, "move", target_pose=pose(-0.022), constraint_pose=[1, 1, 1, 0, 0, 0]),
+        Action(arm, "close"),
+    ]
+
+
 class shake_bottle(Base_Task):
 
     def setup_demo(self, is_test=False, **kwags):
@@ -44,7 +62,10 @@ class shake_bottle(Base_Task):
         arm_tag = ArmTag("right" if self.bottle.get_pose().p[0] > 0 else "left")
 
         # Grasp the bottle with specified pre-grasp distance
-        self.move(self.grasp_actor(self.bottle, arm_tag=arm_tag, pre_grasp_dis=0.1))
+        if self.robot_type == "origami-v2":
+            self.move(_origami_grasp_prone_bottle(self, arm_tag))
+        else:
+            self.move(self.grasp_actor(self.bottle, arm_tag=arm_tag, pre_grasp_dis=0.1))
 
         # Lift the bottle up by 0.2m while rotating to target orientation
         target_quat = [0.707, 0, 0, 0.707]

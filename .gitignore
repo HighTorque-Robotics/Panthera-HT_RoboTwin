@@ -39,6 +39,7 @@ RoboTwin/task_config/*
 !RoboTwin/task_config/README.md
 !RoboTwin/task_config/_*.yml
 !RoboTwin/task_config/*_panthera.yml
+!RoboTwin/task_config/*_origami.yml
 !RoboTwin/task_config/*_panthera_single.yml
 !RoboTwin/task_config/move_pillbottle_pad_enhanced_panthera_single_lying.yml
 RoboTwin/config.json
@@ -49,6 +50,8 @@ RoboTwin/*.txt
 !RoboTwin/assets/
 !RoboTwin/assets/embodiments/panthera-6dof/
 !RoboTwin/assets/embodiments/panthera-6dof/**
+!RoboTwin/assets/embodiments/origami-v2/
+!RoboTwin/assets/embodiments/origami-v2/**
 !RoboTwin/task_config/
 
 # Local tests

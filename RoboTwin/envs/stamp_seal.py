@@ -116,7 +116,9 @@ class stamp_seal(Base_Task):
                 self.seal,
                 arm_tag=arm_tag,
                 target_pose=self.target.get_pose(),
-                pre_dis=0.1,
+                pre_dis=0.05 if self.robot_type == "origami-v2" else 0.1,
+                dis=0.003 if self.robot_type == "origami-v2" else 0.02,
+                pre_dis_axis=[0., 0., -1.] if self.robot_type == "origami-v2" else "grasp",
                 constrain="auto",
             ))
 

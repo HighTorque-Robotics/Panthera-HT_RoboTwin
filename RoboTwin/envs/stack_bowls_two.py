@@ -56,12 +56,19 @@ class stack_bowls_two(Base_Task):
         actor_pose = actor.get_pose().p
         arm_tag = ArmTag("left" if actor_pose[0] < 0 else "right")
 
+        # The round rim accepts either contact. Approach vertically above the
+        # stack so the lower bowl is clear of the fingers during the descent.
+        origami = self.robot_type == "origami-v2"
+        contact = [0, 2][int(arm_tag == "left")]
+        if origami:
+            contact = [contact, 2 - contact]
+
         if self.single_arm_mode or self.las_arm is None or arm_tag == self.las_arm:
             self.move(
                 self.grasp_actor(
                     actor,
                     arm_tag=arm_tag,
-                    contact_point_id=[0, 2][int(arm_tag == "left")],
+                    contact_point_id=contact,
                     pre_grasp_dis=0.1,
                 ))
         else:
@@ -69,21 +76,22 @@ class stack_bowls_two(Base_Task):
                 self.grasp_actor(
                     actor,
                     arm_tag=arm_tag,
-                    contact_point_id=[0, 2][int(arm_tag == "left")],
+                    contact_point_id=contact,
                     pre_grasp_dis=0.1,
                 ),  # arm_tag
                 self.back_to_origin(arm_tag=arm_tag.opposite),  # arm_tag.opposite
             )
-        self.move(self.move_by_displacement(arm_tag, z=0.1))
+        self.move(self.move_by_displacement(arm_tag, z=0.13 if origami else 0.1))
         self.move(
             self.place_actor(
                 actor,
                 target_pose=target_pose.tolist() + self.quat_of_target_pose,
                 arm_tag=arm_tag,
                 functional_point_id=0,
-                pre_dis=0.09,
-                dis=0,
-                constrain="align",
+                pre_dis=0.05 if origami else 0.09,
+                pre_dis_axis="fp" if origami else "grasp",
+                dis=0.018 if origami and self.las_arm is not None else 0,
+                constrain="free" if origami else "align",
             ))
         self.move(self.move_by_displacement(arm_tag, z=0.09))
         self.las_arm = arm_tag

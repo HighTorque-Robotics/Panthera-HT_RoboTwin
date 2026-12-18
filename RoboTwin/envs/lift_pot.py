@@ -26,9 +26,41 @@ class lift_pot(Base_Task):
         x, y = self.pot.get_pose().p[0], self.pot.get_pose().p[1]
         self.prohibited_area.append([x - 0.3, y - 0.1, x + 0.3, y + 0.1])
 
+    def _origami_low_handles(self, left, right):
+        # The flat handles sit below the lip. Pinch them from above and below
+        # with the wrists outside the pan, instead of descending into the rim.
+        points = [np.asarray(self.pot.get_contact_point(i)[:3]) for i in range(2)]
+        span = points[1] - points[0]
+        heading = np.arctan2(span[1], span[0]) + np.pi / 2
+
+        def grasp(arm, center, side):
+            frame = t3d.euler.euler2mat(-side * np.pi / 2, 0.46, heading + side * 0.70)
+            tool = 0.12 - getattr(self.robot, f"{arm}_gripper_bias")
+            q = t3d.quaternions.mat2quat(frame)
+            pre = center - (tool + 0.042) * frame[:, 0] + [0, 0, 0.020]
+            wrist = center - (tool - 0.016) * frame[:, 0]
+            return arm, [Action(arm, "move", target_pose=np.r_[pre, q]),
+                         Action(arm, "move", target_pose=np.r_[wrist, q], constraint_pose=[1, 1, 1, 0, 0, 0]),
+                         Action(arm, "close")]
+
+        self.move(self.close_gripper(left, pos=0.28), self.close_gripper(right, pos=0.28))
+        self.move(grasp(left, points[0], -1), grasp(right, points[1], 1))
+        if not self.plan_success:
+            return
+        # Do not lift a tilted or one-sided grip.
+        for i, arm in enumerate((left, right)):
+            tcp = np.asarray(getattr(self.robot, f"get_{arm}_tcp_pose")()[:3])
+            if np.linalg.norm(tcp - self.pot.get_contact_point(i)[:3]) > 0.024:
+                raise UnStableError("Pot handle shifted before lift")
+        self.move(self.move_by_displacement(left, z=0.065), self.move_by_displacement(right, z=0.065))
+
     def play_once(self):
         left_arm_tag = ArmTag("left")
         right_arm_tag = ArmTag("right")
+        if self.robot_type == "origami-v2" and self.model_id == 1:
+            self._origami_low_handles(left_arm_tag, right_arm_tag)
+            self.info["info"] = {"{A}": f"{self.model_name}/base{self.model_id}"}
+            return self.info
         # Close both left and right grippers to half position
         self.move(
             self.close_gripper(left_arm_tag, pos=0.5),

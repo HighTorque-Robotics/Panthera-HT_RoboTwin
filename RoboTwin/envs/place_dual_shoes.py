@@ -8,7 +8,9 @@ from ._GLOBAL_CONFIGS import *
 class place_dual_shoes(Base_Task):
 
     def setup_demo(self, is_test=False, **kwags):
-        super()._init_task_env_(table_height_bias=-0.1, **kwags)
+        # The lowered slab intersects Origami's mounting plate at z=0.60 m.
+        bias = 0.0 if kwags.get("robot_type", kwags.get("embodiment_name")) == "origami-v2" else -0.1
+        super()._init_task_env_(table_height_bias=bias, **kwags)
 
     def load_actors(self):
         self.shoe_box = create_actor(
@@ -87,6 +89,21 @@ class place_dual_shoes(Base_Task):
         self.prohibited_area.append([-0.15, -0.25, 0.15, 0.01])
         self.right_shoe_middle_pose = [0.35, -0.05, 0.79, 0, 1, 0, 0]
 
+    def _origami_pack(self, left, right, target_q):
+        from .place_shoe import transfer_origami_shoe
+
+        for shoe, arm, side in ((self.left_shoe, left, -1), (self.right_shoe, right, 1)):
+            target = self.shoe_box.get_pose().p + [0, 0.042 * side, 0]
+            if self.robot_type == "origami-v2":
+                # Leave room between the two open jaws and the adjacent shoe.
+                target += [0, 0.001 * side, 0.006]
+            transfer_origami_shoe(self, shoe, arm, target, target_q, boxed=True)
+            if not self.plan_success:
+                return
+            self.move(self.back_to_origin(arm))
+            if not self.plan_success:
+                return
+
     def play_once(self):
         left_arm_tag = ArmTag("left")
         right_arm_tag = ArmTag("right")
@@ -115,6 +132,11 @@ class place_dual_shoes(Base_Task):
                 except UnStableError:
                     self.plan_success = True
             return self.grasp_actor(actor, arm_tag=arm_tag, pre_grasp_dis=0.1, grasp_dis=-0.03)
+
+        if self.robot_type == "origami-v2":
+            self._origami_pack(left_arm_tag, right_arm_tag, target_q)
+            self.info["info"] = {"{A}": f"041_shoe/base{self.shoe_id}", "{B}": "007_shoe-box/base0"}
+            return self.info
 
         # Grasp both left and right shoes simultaneously
         self.move(

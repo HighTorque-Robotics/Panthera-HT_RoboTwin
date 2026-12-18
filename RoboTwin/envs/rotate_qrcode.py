@@ -44,6 +44,10 @@ class rotate_qrcode(Base_Task):
     def play_once(self):
         # Determine which arm to use based on QR code position (left if on left side, right otherwise)
         arm_tag = ArmTag("left" if self.qrcode.get_pose().p[0] < 0 else "right")
+        if self.robot_type == "origami-v2":
+            self._origami_rotate(arm_tag)
+            self.info["info"] = {"{A}": f"070_paymentsign/base{self.model_id}", "{a}": str(arm_tag)}
+            return self.info
         drives = []
 
         try:
@@ -112,6 +116,59 @@ class rotate_qrcode(Base_Task):
             for entity, drive in drives:
                 entity.remove_component(drive)
             drives.clear()
+
+    def _origami_rotate(self, arm):
+        """Turn the sign with the wrist, preserving the measured grasp."""
+        contact = self.qrcode.get_contact_point(0, "matrix")
+        start = self.qrcode.get_pose()
+        target = sapien.Pose(self.target_pose[:3], [0.70710678, 0.70710678, 0, 0])
+        target.p = target.p + [0, 0, 0.005]
+        lift = np.array([0., 0., 0.035])
+        rotation = contact[:3, :3] @ np.array([[0, 0, 1], [-1, 0, 0], [0, -1, 0]])
+
+        def routes(destination):
+            # A grasp must be reachable on both sides of the half-turn.
+            for pitch in (0, 0.15, -0.15, 0.30, -0.30, 0.45, -0.45, 0.60, -0.60, 0.75, -0.75):
+                for flip in (1, -1):
+                    frame = rotation @ t3d.euler.euler2mat(0, pitch, 0) @ np.diag([1, flip, flip])
+                    grip = sapien.Pose(contact[:3, 3] - 0.125 * frame[:, 0], t3d.quaternions.mat2quat(frame))
+                    place = destination * start.inv() * grip
+                    yield [sapien.Pose(grip.p - 0.05 * frame[:, 0], grip.q), grip,
+                           sapien.Pose(grip.p + lift, grip.q), sapien.Pose(place.p + lift, place.q), place]
+
+        side = -1 if arm == "left" else 1
+        for dx, dy in ((0, 0), (0.07, -0.035), (-0.055, -0.045), (-0.06, -0.08), (0, -0.095)):
+            destination = sapien.Pose(target.p + [side * dx, dy, 0.], target.q)
+            for route in routes(destination):
+                if not self.need_plan:
+                    break
+                tools = [self.robot._trans_from_gripper_to_endlink(p.p.tolist() + p.q.tolist(), arm) for p in route]
+                if all(getattr(self.robot, f"{arm}_planner").reachable(tools)):
+                    break
+            else:
+                continue
+            break
+        else:
+            self.plan_success = False
+            return
+        if not self.move((arm, [
+            Action(arm, "move", target_pose=route[0]),
+            Action(arm, "move", target_pose=route[1], constraint_pose=[1, 1, 1, 0, 0, 0]),
+            Action(arm, "close", target_gripper_pos=0.062),
+        ])):
+            return
+        if not self.move(self.move_by_displacement(arm, z=lift[2])):
+            return
+        wrist = self.get_arm_pose(arm)
+        goal = destination * self.qrcode.get_pose().inv() * sapien.Pose(wrist[:3], wrist[3:])
+        if not self.move(self.move_to_pose(arm, sapien.Pose(goal.p + lift, goal.q))):
+            return
+        # Correct slip after the half turn before descending onto the base.
+        wrist = self.get_arm_pose(arm)
+        goal = destination * self.qrcode.get_pose().inv() * sapien.Pose(wrist[:3], wrist[3:])
+        self.move(self.move_to_pose(arm, goal))
+        self.move(self.open_gripper(arm))
+        self.delay(30)
 
     def check_success(self):
         qrcode_quat = self.qrcode.get_pose().q

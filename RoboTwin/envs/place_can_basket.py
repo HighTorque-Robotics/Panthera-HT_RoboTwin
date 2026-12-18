@@ -4,6 +4,32 @@ import sapien
 import math
 
 
+def place_and_lift_origami(task, item):
+    """Keep the wrist clear of the handle while loading before lifting."""
+    arm = task.arm_tag
+    can = item.get_name() == "071_can"
+    task.move(task.grasp_actor(item, arm, pre_grasp_dis=0.08 if can else 0.05,
+                               grasp_dis=0.014 if can else 0., gripper_pos=0.45 if can else 0.))
+    task.move(task.move_by_displacement(arm, z=0.13))
+    opening = task.basket.get_functional_point(1 if can else 0)
+    if can:
+        goal = np.asarray(opening[:3]) + [0., 0., 0.033]
+        turns = [0., -0.35, 0.35, -0.7, 0.7, -1.05, 1.05, -1.4, 1.4, np.pi]
+        task.move(task._origami_upright_place(item, arm, goal, turns, approach=0.045))
+    else:
+        target = list(opening[:3]) + [1, 0, 0, 0]
+        inward = 1.2 if arm == "left" else -1.2
+        grasp_axis = item.get_pose().p - task.get_arm_pose(arm)[:3]
+        task.move(task.place_actor(item, arm, target, constrain="align",
+                                   actor_axis=grasp_axis, actor_axis_type="world",
+                                   align_axis=[inward, 1, 0], pre_dis_axis=[0., 0., -1.],
+                                   pre_dis=0.095, dis=0.07))
+    task.move(task.move_by_displacement(arm, z=0.05))
+    task.move(task.back_to_origin(arm))
+    task.move(task.grasp_actor(task.basket, arm.opposite, pre_grasp_dis=0.08))
+    task.move(task.move_by_displacement(arm.opposite, x=0.03 if arm == "left" else -0.03, z=0.05))
+
+
 class place_can_basket(Base_Task):
 
     def setup_demo(self, is_test=False, **kwags):
@@ -67,6 +93,19 @@ class place_can_basket(Base_Task):
         self.object_start_height = self.can.get_pose().p[2]
 
     def play_once(self):
+        if self.robot_type == "origami-v2":
+            place_and_lift_origami(self, self.can)
+        else:
+            self._place_and_lift()
+
+        self.info["info"] = {
+            "{A}": f"{self.can_name}/base{self.can_id}",
+            "{B}": f"{self.basket_name}/base{self.basket_id}",
+            "{a}": str(self.arm_tag),
+        }
+        return self.info
+
+    def _place_and_lift(self):
         # Grasp the can with the specified arm
         self.move(self.grasp_actor(self.can, arm_tag=self.arm_tag, pre_grasp_dis=0.05))
 
@@ -130,13 +169,6 @@ class place_can_basket(Base_Task):
             self.move_by_displacement(arm_tag=self.arm_tag.opposite,
                                       x=-0.02 if self.arm_tag.opposite == "left" else 0.02,
                                       z=0.05))
-
-        self.info["info"] = {
-            "{A}": f"{self.can_name}/base{self.can_id}",
-            "{B}": f"{self.basket_name}/base{self.basket_id}",
-            "{a}": str(self.arm_tag),
-        }
-        return self.info
 
     def check_success(self):
         can_p = self.can.get_pose().p

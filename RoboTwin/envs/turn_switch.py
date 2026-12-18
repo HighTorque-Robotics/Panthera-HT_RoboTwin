@@ -32,8 +32,12 @@ class turn_switch(Base_Task):
         # close gripper
         self.move(self.close_gripper(arm_tag=arm_tag, pos=0))
         # move the gripper to turn off the switch
-        self.move(self.grasp_actor(self.switch, arm_tag=arm_tag, pre_grasp_dis=0.04))
-
+        action = self.grasp_actor(self.switch, arm_tag=arm_tag, pre_grasp_dis=0.04)
+        if self.robot_type == "origami-v2":
+            # Strike above the rocker pivot, allowing for the pitched fingertips.
+            for move in action[1][:2]:
+                move.target_pose[2] += 0.012
+        self.move(action)
         self.info["info"] = {"{A}": f"056_switch/base{self.model_id}", "{a}": str(arm_tag)}
         return self.info
 

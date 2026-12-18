@@ -124,15 +124,34 @@ class place_a2b_quad(RecordedHomeMixin, Base_Task):
             else ("right" if self.object.get_pose().p[0] > 0 else "left")
         )
 
+        if self.robot_type == "origami-v2":
+            fruit_start = self.object.get_pose().p
+            reference = self.target_object.get_pose().p
         self.move(self.grasp_actor(self.object, arm_tag=arm_tag, pre_grasp_dis=0.1))
-        self.move(self.move_by_displacement(arm_tag=arm_tag, z=0.1, move_axis="arm"))
+        if self.robot_type == "origami-v2":
+            self.move(self.move_by_displacement(arm_tag=arm_tag, z=0.14))
+            if self.plan_success and self.object.get_pose().p[2] - fruit_start[2] < 0.10:
+                raise UnStableError("Fruit slipped during lift")
+        else:
+            self.move(self.move_by_displacement(arm_tag=arm_tag, z=0.1, move_axis="arm"))
 
         dx, dy = SIDE_VECTORS[self.placement_side]
         target_pose = self.target_object.get_pose().p.tolist()
         target_pose[0] += dx * PLACE_OFFSET
         target_pose[1] += dy * PLACE_OFFSET
 
-        self.move(self.place_actor(self.object, arm_tag=arm_tag, target_pose=target_pose))
+        if self.robot_type == "origami-v2":
+            # Come down vertically to avoid sweeping the reference fruit sideways.
+            target_pose[2] = fruit_start[2] + 0.015
+            self.move(self._origami_upright_place(
+                self.object, arm_tag, np.asarray(target_pose),
+                [0., 0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.4, -1.4, np.pi, 1.8, -1.8, 2.3, -2.3], approach=0.055,
+            ))
+        else:
+            self.move(self.place_actor(self.object, arm_tag=arm_tag, target_pose=target_pose))
+
+        if self.robot_type == "origami-v2" and np.linalg.norm(self.target_object.get_pose().p - reference) > 0.015:
+            raise UnStableError("Reference fruit moved during transfer")
 
         if not self.plan_success or not self._placement_complete():
             raise UnStableError("Fruit was not placed on the requested side before homing")

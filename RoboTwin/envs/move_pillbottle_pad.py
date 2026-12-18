@@ -82,39 +82,43 @@ class move_pillbottle_pad(Base_Task):
     def play_once(self):
         execution_arm_tag = ArmTag(self.execution_arm_side)
 
-        # Grasp the pillbottle
-        self.move(self.grasp_actor(
-            self.pillbottle,
-            arm_tag=execution_arm_tag,
-            pre_grasp_dis=0.06,
-            gripper_pos=0,
-        ))
+        if self.robot_type == "origami-v2":
+            from .move_pillbottle_pad_enhanced import move_pillbottle_pad_enhanced
+            move_pillbottle_pad_enhanced._origami_upright_transfer(self, execution_arm_tag)
+        else:
+            # Grasp the pillbottle
+            self.move(self.grasp_actor(
+                self.pillbottle,
+                arm_tag=execution_arm_tag,
+                pre_grasp_dis=0.06,
+                gripper_pos=0,
+            ))
 
-        # Keep the selected logical direction for placement planning while the
-        # single physical arm remains the execution channel.
-        logical_arm_tag = (
-            getattr(self, "_selected_grasp_arm", execution_arm_tag)
-            if self.single_arm_mode
-            else execution_arm_tag
-        )
+            # Keep the selected logical direction for placement planning while the
+            # single physical arm remains the execution channel.
+            logical_arm_tag = (
+                getattr(self, "_selected_grasp_arm", execution_arm_tag)
+                if self.single_arm_mode
+                else execution_arm_tag
+            )
 
-        # Lift up the pillbottle by 0.1 meters in z-axis
-        self.move(self.move_by_displacement(arm_tag=execution_arm_tag, z=0.05))
+            # Lift up the pillbottle by 0.1 meters in z-axis
+            self.move(self.move_by_displacement(arm_tag=execution_arm_tag, z=0.05))
 
-        # Get the target pose for placing the pillbottle
-        target_pose = self.pad.get_functional_point(1)
-        place_pre_dis = self.panthera_place_pre_dis if self.panthera_mode else 0.05
+            # Get the target pose for placing the pillbottle
+            target_pose = self.pad.get_functional_point(1)
+            place_pre_dis = self.panthera_place_pre_dis if self.panthera_mode else 0.05
 
-        # Place the pillbottle at the target pose
-        self.move(
-            self.place_actor(self.pillbottle,
-                             arm_tag=logical_arm_tag,
-                             execution_arm_tag=execution_arm_tag,
-                             target_pose=target_pose,
-                             pre_dis=place_pre_dis,
-                             dis=0,
-                             functional_point_id=0,
-                             pre_dis_axis='fp'))
+            # Place the pillbottle at the target pose
+            self.move(
+                self.place_actor(self.pillbottle,
+                                 arm_tag=logical_arm_tag,
+                                 execution_arm_tag=execution_arm_tag,
+                                 target_pose=target_pose,
+                                 pre_dis=place_pre_dis,
+                                 dis=0,
+                                 functional_point_id=0,
+                                 pre_dis_axis='fp'))
 
         self.info["info"] = {
             "{A}": f"080_pillbottle/base{self.pillbottle_id}",

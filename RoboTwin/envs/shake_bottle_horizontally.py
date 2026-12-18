@@ -1,5 +1,6 @@
 from ._base_task import Base_Task
 from .utils import *
+from .shake_bottle import _origami_grasp_prone_bottle
 import sapien
 import math
 
@@ -44,14 +45,20 @@ class shake_bottle_horizontally(Base_Task):
         arm_tag = ArmTag("right" if self.bottle.get_pose().p[0] > 0 else "left")
 
         # Grasp the bottle with specified pre-grasp distance
-        self.move(self.grasp_actor(self.bottle, arm_tag=arm_tag, pre_grasp_dis=0.1))
+        if self.robot_type == "origami-v2":
+            self.move(_origami_grasp_prone_bottle(self, arm_tag))
+        else:
+            self.move(self.grasp_actor(self.bottle, arm_tag=arm_tag, pre_grasp_dis=0.1))
 
         # Lift the bottle up while setting initial orientation (quaternion)
         target_quat = [0.707, 0, 0, 0.707]
-        self.move(self.move_by_displacement(arm_tag=arm_tag, z=0.1, quat=target_quat))
+        retract = -0.055 if self.robot_type == "origami-v2" else 0.0
+        self.move(self.move_by_displacement(arm_tag=arm_tag, y=retract, z=0.1, quat=target_quat))
 
         # Rotate the bottle 90 degrees around y-axis (π/2)
-        y_rotation = t3d.euler.euler2quat(0, (np.pi / 2), 0)
+        # Mirror the horizontal tilt so the left wrist rolls away from its limit.
+        tilt = -np.pi / 2 if self.robot_type == "origami-v2" and arm_tag == "left" else np.pi / 2
+        y_rotation = t3d.euler.euler2quat(0, tilt, 0)
         rotated_q = t3d.quaternions.qmult(y_rotation, target_quat)
         target_quat = [-rotated_q[1], rotated_q[0], rotated_q[3], -rotated_q[2]]
         self.move(self.move_by_displacement(arm_tag=arm_tag, quat=target_quat))

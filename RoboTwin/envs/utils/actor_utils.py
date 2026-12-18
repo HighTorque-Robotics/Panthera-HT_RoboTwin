@@ -21,7 +21,8 @@ class Actor:
         "orientation": "orientation_point",
     }
 
-    def __init__(self, actor: Entity, actor_data: dict, mass=0.01):
+    def __init__(self, actor: Entity, actor_data: dict, mass=0.01, *, scale_inertia=False):
+        self.scale_inertia = scale_inertia
         self.actor = actor
         self.config = actor_data
         self.set_mass(mass)
@@ -94,6 +95,9 @@ class Actor:
     def set_mass(self, mass):
         for component in self.actor.get_components():
             if isinstance(component, sapien.physx.PhysxRigidDynamicComponent):
+                if self.scale_inertia and component.mass > 0:
+                    # Preserve the radius of gyration when overriding mesh density.
+                    component.inertia = component.inertia * (mass / component.mass)
                 component.mass = mass
 
 

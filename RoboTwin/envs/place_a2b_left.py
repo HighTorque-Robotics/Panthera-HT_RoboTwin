@@ -125,16 +125,23 @@ class place_a2b_left(Base_Task):
         arm_tag = ArmTag("right" if self.object.get_pose().p[0] > 0 else "left")
 
         # Grasp the object with specified arm
+        if self.robot_type == "origami-v2":
+            start_height = self.object.get_pose().p[2]
         self.move(self.grasp_actor(self.object, arm_tag=arm_tag, pre_grasp_dis=0.1))
         # Lift the object upward by 0.1 meters along z-axis using arm movement
-        self.move(self.move_by_displacement(arm_tag=arm_tag, z=0.1, move_axis="arm"))
+        self.move(self.move_by_displacement(arm_tag=arm_tag, z=0.1, move_axis="world" if self.robot_type == "origami-v2" else "arm"))
 
         # Get target pose and adjust x position to place object to the left of target
         target_pose = self.target_object.get_pose().p.tolist()
         target_pose[0] -= 0.13
 
         # Place the object at the adjusted target position
-        self.move(self.place_actor(self.object, arm_tag=arm_tag, target_pose=target_pose))
+        if self.robot_type == "origami-v2":
+            target_pose[2] = start_height + 0.012
+            turns = [0., 0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.4, -1.4, np.pi]
+            self.move(self._origami_upright_place(self.object, arm_tag, target_pose, turns))
+        else:
+            self.move(self.place_actor(self.object, arm_tag=arm_tag, target_pose=target_pose))
 
         # Record task information including object IDs and used arm
         self.info["info"] = {

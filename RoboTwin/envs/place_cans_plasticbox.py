@@ -83,11 +83,19 @@ class place_cans_plasticbox(Base_Task):
             self.grasp_actor(self.object2, arm_tag=arm_tag_right, pre_grasp_dis=0.1),
         )
 
+        height = 0.12 if self.robot_type == "origami-v2" else 0.2
         # Lift up both arms after grasping
         self.move(
-            self.move_by_displacement(arm_tag=arm_tag_left, z=0.2),
-            self.move_by_displacement(arm_tag=arm_tag_right, z=0.2),
+            self.move_by_displacement(arm_tag=arm_tag_left, z=height),
+            self.move_by_displacement(arm_tag=arm_tag_right, z=height),
         )
+
+        # Follow world vertical even when the box's local Z axis points upwards.
+        def approach(point):
+            if self.robot_type != "origami-v2":
+                return {}
+            axis = t3d.quaternions.quat2mat(point[3:]).T @ [0., 0., -1.]
+            return {"pre_dis_axis": axis.tolist(), "dis": 0.06}
 
         # Place left object into plastic box at target point 1
         self.move(
@@ -96,19 +104,24 @@ class place_cans_plasticbox(Base_Task):
                 arm_tag=arm_tag_left,
                 target_pose=self.plasticbox.get_functional_point(1),
                 constrain="free",
+                **approach(self.plasticbox.get_functional_point(1)),
                 pre_dis=0.1,
             ))
 
         self.move(self.move_by_displacement(arm_tag=arm_tag_left, z=0.08))
 
+        # Vacate the narrow opening before screening the second placement.
+        if self.robot_type == "origami-v2":
+            self.move(self.back_to_origin(arm_tag_left))
         # Left arm moves back to origin while right arm places object into plastic box at target point 0
         self.move(
-            self.back_to_origin(arm_tag=arm_tag_left),
+            (arm_tag_left, []) if self.robot_type == "origami-v2" else self.back_to_origin(arm_tag=arm_tag_left),
             self.place_actor(
                 self.object2,
                 arm_tag=arm_tag_right,
                 target_pose=self.plasticbox.get_functional_point(0),
                 constrain="free",
+                **approach(self.plasticbox.get_functional_point(0)),
                 pre_dis=0.1,
             ),
         )

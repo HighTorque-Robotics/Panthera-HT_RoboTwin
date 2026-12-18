@@ -383,15 +383,19 @@ def load_collection_config(task_name, task_config):
 
 
 def start_physics_validation(task_env, args):
-    if not args.get("physics_validation", False):
-        return None
+    monitor = None
+    if args.get("physics_validation", False):
+        from script.validation.physics_monitor import PhysicsMonitor
+        from script.validation.rules import create_rule
 
-    from script.validation.physics_monitor import PhysicsMonitor
-    from script.validation.rules import create_rule
+        monitor = PhysicsMonitor(create_rule(args["task_name"]))
+        monitor.start(task_env)
+        task_env.add_physics_step_observer(monitor)
+    if getattr(task_env, "robot_type", None) == "origami-v2":
+        from script.validation.origami_motion import OrigamiMotion
 
-    monitor = PhysicsMonitor(create_rule(args["task_name"]))
-    monitor.start(task_env)
-    task_env.add_physics_step_observer(monitor)
+        monitor = OrigamiMotion(task_env, monitor)
+        task_env.add_physics_step_observer(monitor)
     return monitor
 
 

@@ -59,6 +59,10 @@ class Robot:
         self.left_gripper_bias = left_embodiment_args["gripper_bias"]
         self.left_gripper_scale = left_embodiment_args["gripper_scale"]
         self.left_homestate = left_embodiment_args.get("homestate", [[0] * len(self.left_arm_joints_name)])[0]
+        self.snap_homestate_on_reset = bool(left_embodiment_args.get("snap_homestate_on_reset", False))
+        self.grasp_approach = left_embodiment_args.get("grasp_approach")
+        self.gripper_force_limit = left_embodiment_args.get("gripper_force_limit")
+        self.symmetric_gripper_flip = bool(left_embodiment_args.get("symmetric_gripper_flip", False))
         self.left_fix_gripper_name = left_embodiment_args.get("fix_gripper_name", [])
         self.left_delta_matrix = np.array(left_embodiment_args.get("delta_matrix", [[1, 0, 0], [0, 1, 0], [0, 0, 1]]))
         self.left_inv_delta_matrix = np.linalg.inv(self.left_delta_matrix)
@@ -290,16 +294,34 @@ class Robot:
                         damping=self.right_joint_damping,
                     )
 
+        limits = {} if self.gripper_force_limit is None else {"force_limit": self.gripper_force_limit}
         for joint in self.left_gripper:
-            joint[0].set_drive_property(stiffness=self.left_gripper_stiffness, damping=self.left_gripper_damping)
+            joint[0].set_drive_property(stiffness=self.left_gripper_stiffness, damping=self.left_gripper_damping, **limits)
         if not self.single_arm_mode:
             for joint in self.right_gripper:
                 joint[0].set_drive_property(
                     stiffness=self.right_gripper_stiffness,
                     damping=self.right_gripper_damping,
+                    **limits,
                 )
 
     def move_to_homestate(self):
+        if getattr(self, "snap_homestate_on_reset", False):
+            for entity, joint_names, targets in (
+                (self.left_entity, self.left_arm_joints_name, self.left_homestate),
+                (self.right_entity, self.right_arm_joints_name, self.right_homestate),
+            ):
+                if entity is None:
+                    continue
+                qpos = entity.get_qpos().copy()
+                active_names = [j.get_name() for j in entity.get_active_joints()]
+                for jname, val in zip(joint_names, targets):
+                    if jname in active_names:
+                        qpos[active_names.index(jname)] = val
+                entity.set_qpos(qpos)
+                if self.single_arm_mode:
+                    break
+
         for i, joint in enumerate(self.left_arm_joints):
             joint.set_drive_target(self.left_homestate[i])
 
@@ -423,6 +445,12 @@ class Robot:
         except:
             print("Update world pointcloud wrong!")
 
+    @staticmethod
+    def _flip_gripper_pose_x180(target_pose):
+        pose = list(target_pose)
+        mat = t3d.quaternions.quat2mat(pose[-4:]) @ np.diag([1.0, -1.0, -1.0])
+        return pose[:3] + t3d.quaternions.mat2quat(mat).tolist()
+
     def _trans_from_gripper_to_endlink(self, target_pose, arm_tag=None):
         gripper_bias = (self.left_gripper_bias if arm_tag == "left" else self.right_gripper_bias)
         inv_delta_matrix = (self.left_inv_delta_matrix if arm_tag == "left" else self.right_inv_delta_matrix)
@@ -518,6 +546,16 @@ class Robot:
                 arms_tag="right",
             )
 
+    @staticmethod
+    def _planning_start(entity, measured):
+        """Absorb sub-milliradian PhysX drift at a stop without changing the articulation."""
+        limits = entity.get_qlimits()
+        q = np.asarray(measured)
+        if q.shape != limits[:, 0].shape:
+            return measured
+        bounded = np.clip(q, limits[:, 0], limits[:, 1])
+        return np.where(np.abs(q - bounded) < 0.0005, bounded, q)
+
     def left_plan_path(
         self,
         target_pose,
@@ -533,6 +571,8 @@ class Robot:
         else:
             now_qpos = deepcopy(last_qpos)
 
+        if self.grasp_approach:
+            now_qpos = self._planning_start(self.left_entity, now_qpos)
         trans_target_pose = self._trans_from_gripper_to_endlink(target_pose, arm_tag="left")
 
         if self.communication_flag:
@@ -545,12 +585,23 @@ class Robot:
             })
             return self.left_conn.recv()
         else:
-            return self.left_planner.plan_path(
+            res = self.left_planner.plan_path(
                 now_qpos,
                 trans_target_pose,
                 constraint_pose=constraint_pose,
                 arms_tag="left",
             )
+            if res.get("status") != "Success" and constraint_pose is None and self.symmetric_gripper_flip and self.is_left_gripper_open():
+                flipped = self._trans_from_gripper_to_endlink(self._flip_gripper_pose_x180(target_pose), arm_tag="left")
+                res2 = self.left_planner.plan_path(
+                    now_qpos,
+                    flipped,
+                    constraint_pose=constraint_pose,
+                    arms_tag="left",
+                )
+                if res2.get("status") == "Success":
+                    return res2
+            return res
 
     def right_plan_path(
         self,
@@ -567,6 +618,8 @@ class Robot:
         else:
             now_qpos = deepcopy(last_qpos)
 
+        if self.grasp_approach:
+            now_qpos = self._planning_start(self.right_entity, now_qpos)
         trans_target_pose = self._trans_from_gripper_to_endlink(target_pose, arm_tag="right")
 
         if self.communication_flag:
@@ -579,12 +632,23 @@ class Robot:
             })
             return self.right_conn.recv()
         else:
-            return self.right_planner.plan_path(
+            res = self.right_planner.plan_path(
                 now_qpos,
                 trans_target_pose,
                 constraint_pose=constraint_pose,
                 arms_tag="right",
             )
+            if res.get("status") != "Success" and constraint_pose is None and self.symmetric_gripper_flip and self.is_right_gripper_open():
+                flipped = self._trans_from_gripper_to_endlink(self._flip_gripper_pose_x180(target_pose), arm_tag="right")
+                res2 = self.right_planner.plan_path(
+                    now_qpos,
+                    flipped,
+                    constraint_pose=constraint_pose,
+                    arms_tag="right",
+                )
+                if res2.get("status") == "Success":
+                    return res2
+            return res
 
     # The data of gripper has been normalized
     def get_left_arm_jointState(self) -> list:

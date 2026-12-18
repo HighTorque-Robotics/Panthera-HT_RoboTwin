@@ -1,3 +1,4 @@
+import sapien.core as sapien
 import mplib.planner
 import mplib
 import numpy as np
@@ -54,7 +55,21 @@ try:
             self.frame_bias = yml_data["planner"]["frame_bias"]
 
             # motion generation
-            if True:
+            options = yml_data["planner"]
+            self.origami_peer = None
+            tuning = {}
+            if options.get("origami_peer"):
+                from .origami_collision import OrigamiPeer
+                self.origami_peer = OrigamiPeer(self.yml_path, options["origami_peer"])
+                tuning = {"maximum_trajectory_dt": 0.28, "collision_activation_distance": 0.001}
+            if options.get("world_table", False):
+                # RoboTwin's tabletop is centered half a thickness below its surface.
+                table = robot_origion_pose.inv() * sapien.Pose([0, 0, 0.715])
+                world_config = {"cuboid": {"table": {
+                    "dims": [1.2, 0.7, 0.05],
+                    "pose": table.p.tolist() + table.q.tolist(),
+                }}}
+            else:
                 world_config = {
                     "cuboid": {
                         "table": {
@@ -75,19 +90,25 @@ try:
                 self.yml_path,
                 world_config,
                 interpolation_dt=1 / 250,
-                num_trajopt_seeds=1,
+                **tuning,
+                num_trajopt_seeds=options.get("num_trajopt_seeds", 1),
             )
 
             self.motion_gen = MotionGen(motion_gen_config)
+            if self.origami_peer is not None:
+                self.origami_peer.reserve_clearance(self.motion_gen)
             self.motion_gen.warmup()
             motion_gen_config = MotionGenConfig.load_from_robot_config(
                 self.yml_path,
                 world_config,
                 interpolation_dt=1 / 250,
+                **tuning,
                 num_trajopt_seeds=1,
                 num_graph_seeds=1,
             )
             self.motion_gen_batch = MotionGen(motion_gen_config)
+            if self.origami_peer is not None:
+                self.origami_peer.reserve_clearance(self.motion_gen_batch)
             self.motion_gen_batch.warmup(batch=CONFIGS.ROTATE_NUM)
 
         def plan_path(
@@ -97,6 +118,8 @@ try:
             constraint_pose=None,
             arms_tag=None,
         ):  
+            if self.origami_peer is not None:
+                self.origami_peer.sync(self.motion_gen)
             world_base_pose = np.concatenate([
                 np.array(self.robot_origion_pose.p),
                 np.array(self.robot_origion_pose.q),
@@ -153,6 +176,28 @@ try:
                 res_result["velocity"] = np.array(result.interpolated_plan.velocity.to("cpu"))
                 return res_result
 
+        def reset_table(self, center):
+            """Synchronize the task's slab pose with both warmed collision checkers."""
+            table = self.robot_origion_pose.inv() * sapien.Pose(center)
+            pose = CuroboPose.from_list(table.p.tolist() + table.q.tolist())
+            for generator in (self.motion_gen, self.motion_gen_batch):
+                generator.world_coll_checker.update_obstacle_pose("table", pose)
+                generator.reset(reset_seed=True)
+
+        def reachable(self, targets):
+            """Screen grasp endpoints using the warmed, fixed-size batch IK solver."""
+            if self.origami_peer is not None:
+                self.origami_peer.sync(self.motion_gen_batch)
+            poses = []
+            inverse = self.robot_origion_pose.inv()
+            for target in targets:
+                local = inverse * target
+                poses.append((local.p + self.frame_bias).tolist() + local.q.tolist())
+            poses.extend([poses[-1]] * (CONFIGS.ROTATE_NUM - len(poses)))
+            goals = torch.as_tensor(poses, device="cuda", dtype=torch.float32)
+            result = self.motion_gen_batch.ik_solver.solve_batch(CuroboPose(goals[:, :3], goals[:, 3:]))
+            return result.success.flatten().tolist()[:len(targets)]
+
         def plan_batch(
             self,
             curr_joint_pos,
@@ -174,6 +219,8 @@ try:
                 - result['velocity']: numpy array of joint velocities with same shape as position
             """
 
+            if self.origami_peer is not None:
+                self.origami_peer.sync(self.motion_gen_batch)
             num_poses = len(target_gripper_pose_list)
             # transformation from world to arm's base
             world_base_pose = np.concatenate([

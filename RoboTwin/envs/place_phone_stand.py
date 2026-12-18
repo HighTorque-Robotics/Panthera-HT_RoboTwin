@@ -73,7 +73,21 @@ class place_phone_stand(Base_Task):
         arm_tag = ArmTag("left" if self.phone.get_pose().p[0] < 0 else "right")
 
         # Grasp the phone with specified arm
-        self.move(self.grasp_actor(self.phone, arm_tag=arm_tag, pre_grasp_dis=0.08))
+        origami = self.robot_type == "origami-v2"
+        opening = 0.0
+        if origami:
+            # Pinch across the short edge, limiting compression on the thin case.
+            dimensions = np.array(self.phone.config["extents"]) * self.phone.config["scale"]
+            width = min(dimensions[0], dimensions[2])
+            opening = (width - 0.012) / 0.10
+            start_z = self.phone.get_pose().p[2]
+        self.move(self.grasp_actor(self.phone, arm_tag=arm_tag, pre_grasp_dis=0.08, gripper_pos=opening))
+        if origami:
+            # Clear the table before rotating the phone onto its bottom edge.
+            self.move(self.move_by_displacement(arm_tag, z=0.085))
+            if not self.plan_success or self.phone.get_pose().p[2] < start_z + 0.060:
+                self.plan_success = False
+                return self.info
 
         # Get stand's functional point as target for placement
         stand_func_pose = self.stand.get_functional_point(0)
@@ -85,10 +99,13 @@ class place_phone_stand(Base_Task):
                 arm_tag=arm_tag,
                 target_pose=stand_func_pose,
                 functional_point_id=0,
-                pre_dis=0.08,
-                dis=0,
+                pre_dis=0.047 if origami else 0.08,
+                dis=0.003 if origami else 0,
                 constrain="align",
             ))
+
+        if origami:
+            self.delay(30)
 
         self.info["info"] = {
             "{A}": f"077_phone/base{self.phone_id}",

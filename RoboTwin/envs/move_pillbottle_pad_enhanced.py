@@ -186,12 +186,151 @@ class move_pillbottle_pad_enhanced(Base_Task):
             self.add_prohibit_area(self.pillbottle, padding=0.05)
         self.add_prohibit_area(self.pad, padding=0.1)
 
-    def play_once(self):
-        arm_tag = ArmTag(self.active_arm_side)
+    def _origami_upright_transfer(self, arm):
+        from .utils import Action, t3d
 
+        start = self.pillbottle.get_pose().p
+        pad = np.asarray(self.pad.get_functional_point(1)[:3])
+        shoulder = getattr(self.robot, f"{arm}_arm_joints")[1].global_pose.p
+        delta, end = start - shoulder, pad - shoulder
+        radial = np.arctan2(delta[1], delta[0])
+        pad_yaw = np.arctan2(end[1], end[0])
+        reach = 0.12 - getattr(self.robot, f"{arm}_gripper_bias") - 0.018
+
+        def pose(point, pitch, yaw, back=0., lift=0.):
+            frame = t3d.euler.euler2mat(0, pitch, yaw)
+            wrist = point + [0., 0., 0.112 + lift] - (reach + back) * frame[:, 0]
+            return wrist.tolist() + t3d.quaternions.mat2quat(frame).tolist()
+
+        def routes():
+            if self.robot_type == "origami-v2":
+                if self.pillbottle_id in (1, 3, 5) and pad[1] < -0.15:
+                    # Grip the slender body below the shoulder on short carries.
+                    for pitch in (0.45, 0.65, 0.85, 1.05):
+                        for yaw in (radial, radial + 0.45, radial - 0.45, np.pi / 2):
+                            for dest in (yaw, pad_yaw):
+                                if abs(dest - yaw) <= 2.1:
+                                    yield [pose(start, pitch, yaw, back=0.045, lift=-0.026),
+                                           pose(start, pitch, yaw, lift=-0.026),
+                                           pose(start, pitch, yaw, lift=0.009),
+                                           pose(pad, pitch, dest, lift=0.009),
+                                           pose(pad, pitch, dest, lift=-0.023)]
+                if self.pillbottle_id in (2, 4) or pad[1] < -0.15:
+                    # The wider bottle shoulders can catch an open fingertip.
+                    # Approach the narrower cap from above and lift only 35 mm.
+                    for pitch in (1.55, 1.3, 1.1, 0.9):
+                        for yaw in (radial, np.pi / 2, radial + 0.6, radial - 0.6):
+                            for dest in (yaw, pad_yaw):
+                                if abs(dest - yaw) <= 2.1:
+                                    yield [pose(start, pitch, yaw, back=0.05, lift=0.024),
+                                           pose(start, pitch, yaw, lift=0.024),
+                                           pose(start, pitch, yaw, lift=0.059),
+                                           pose(pad, pitch, dest, lift=0.059),
+                                           pose(pad, pitch, dest, lift=0.027)]
+            # Steeper entry near the torso. Farther away, extend radially.
+            pitches = (0.45, 0.65, 0.85, 1.05, 1.25) if start[1] > 0.04 else (1.15, 0.95, 0.75, 0.55, 1.35)
+            for pitch in pitches:
+                for yaw in (radial, np.pi / 2, radial + 0.4, radial - 0.4):
+                    for dest in (yaw, pad_yaw):
+                        if abs(dest - yaw) > 1.55:
+                            continue
+                        yield [pose(start, pitch, yaw, back=0.065), pose(start, pitch, yaw),
+                               pose(start, pitch, yaw, lift=0.065), pose(pad, pitch, dest, lift=0.065),
+                               pose(pad, pitch, dest, lift=0.005)]
+
+            # For cross-body transfers the pad can demand a different yaw
+            # even at the same pitch. Shorten entry while preserving the lift.
+            for pitch in (0.25, 0.6, 0.95, 1.35, 1.55):
+                for yaw in (radial, radial + 0.55, radial - 0.55, np.pi / 2):
+                    for dest in (pad_yaw, np.pi / 2, pad_yaw + 0.55, pad_yaw - 0.55):
+                        if abs(dest - yaw) <= 2.1:
+                            yield [pose(start, pitch, yaw, back=0.04), pose(start, pitch, yaw),
+                                   pose(start, pitch, yaw, lift=0.065), pose(pad, pitch, dest, lift=0.065),
+                                   pose(pad, pitch, dest, lift=0.005)]
+
+            if self.robot_type == "origami-v2" and self.task_name == "move_pillbottle_pad_enhanced":
+                # Try a higher neck grasp and a shorter lift. Test the two
+                # ends separately since a standing bottle is free to yaw.
+                planner = getattr(self.robot, f"{arm}_planner")
+                for pitch in (0.35, 0.58, 0.8, 1.05, 1.35, 1.55):
+                    for flip in (False, True):
+                        for yaw in (radial, radial + 0.5, radial - 0.5, np.pi / 2):
+                            entry = [pose(start, pitch, yaw, back=0.04, lift=0.014),
+                                     pose(start, pitch, yaw, lift=0.014), pose(start, pitch, yaw, lift=0.049)]
+                            if flip:
+                                entry = [self.robot._flip_gripper_pose_x180(p) for p in entry]
+                            if not all(planner.reachable([self.robot._trans_from_gripper_to_endlink(p, arm)
+                                                          for p in entry])):
+                                continue
+                            for dest in (pad_yaw, pad_yaw + 0.5, pad_yaw - 0.5, pad_yaw + 1., pad_yaw - 1., yaw):
+                                if abs(dest - yaw) > 2.1:
+                                    continue
+                                drop = [pose(pad, pitch, dest, lift=h) for h in (0.049, 0.019)]
+                                if flip:
+                                    drop = [self.robot._flip_gripper_pose_x180(p) for p in drop]
+                                yield entry + drop
+
+                if self.robot_type == "origami-v2":
+                    # Near the torso an oblique wrist can reach the near side
+                    # of the pad without rolling the bottle during transport.
+                    near = pad.copy()
+                    near[:2] -= 0.014 * end[:2] / max(np.linalg.norm(end[:2]), 0.01)
+                    for pitch in (0.15, 0.45, 0.85, 1.25, 1.6, 1.85):
+                        for yaw in (radial, np.pi / 2, radial + 0.85, radial - 0.85):
+                            entry = [pose(start, pitch, yaw, back=0.035),
+                                     pose(start, pitch, yaw), pose(start, pitch, yaw, lift=0.035)]
+                            if not all(planner.reachable([self.robot._trans_from_gripper_to_endlink(p, arm)
+                                                          for p in entry])):
+                                continue
+                            for offset in (0., 0.7, -0.7, 1.4, -1.4, 2., -2.):
+                                dest = pad_yaw + offset
+                                if abs(math.remainder(dest - yaw, 2 * np.pi)) < 2.4:
+                                    yield entry + [pose(near, pitch, dest, lift=h) for h in (0.035, 0.003)]
+
+        # Replay consumes the saved joint paths in the same order, without IK.
+        for route in routes():
+            if not self.need_plan:
+                break
+            tools = [self.robot._trans_from_gripper_to_endlink(p, arm) for p in route]
+            if all(getattr(self.robot, f"{arm}_planner").reachable(tools)):
+                break
+        else:
+            raise UnStableError("No reachable upright bottle and pad pose pair")
+        self.move((arm, [
+            Action(arm, "move", target_pose=route[0]),
+            Action(arm, "move", target_pose=route[1], constraint_pose=[1, 1, 1, 0, 0, 0]),
+            Action(arm, "close"),
+        ]))
+        lift, minimum = 0.065, 0.045
+        if self.robot_type == "origami-v2" and self.task_name == "move_pillbottle_pad_enhanced":
+            lift = round(route[2][2] - route[1][2], 4)
+            minimum = 0.022 if lift < 0.05 else 0.045
+        if self.robot_type == "origami-v2":
+            if np.linalg.norm(self.pillbottle.get_pose().p[:2] - start[:2]) > 0.045:
+                self.plan_success = False
+                return
+            grasp_z = self.get_arm_pose(arm)[2]
+        self.move(self.move_by_displacement(arm, z=lift))
+        if self.robot_type == "origami-v2":
+            if not self.need_plan:
+                # Replay follows the stored joints, which may correspond to
+                # a shorter lift than the first route returned without IK.
+                minimum = 0.022 if self.get_arm_pose(arm)[2] - grasp_z < 0.05 else 0.045
+        if not self.plan_success or self.pillbottle.get_pose().p[2] - start[2] < minimum:
+            self.plan_success = False
+            return
+        self.move(self.move_to_pose(arm, route[3]))
+        self.move(self.move_to_pose(arm, route[4]))
+        self.move(self.open_gripper(arm))
+        self.delay(40)
+
+    def _transfer_bottle(self, arm_tag):
         # Grasp the pillbottle
-        self.move(self.grasp_actor(self.pillbottle, arm_tag=arm_tag, pre_grasp_dis=0.06,
-                                   grasp_dis=self.task_grasp_dis, gripper_pos=0))
+        # Approach the bottle neck without pushing the shoulder of the bottle.
+        origami = self.robot_type == "origami-v2"
+        self.move(self.grasp_actor(self.pillbottle, arm_tag=arm_tag,
+                                   pre_grasp_dis=0.065 if origami else 0.06,
+                                   grasp_dis=0.01 if origami else self.task_grasp_dis, gripper_pos=0))
 
         # Lift up the pillbottle by 0.05 meters in z-axis
         self.move(self.move_by_displacement(arm_tag=arm_tag, z=0.05))
@@ -220,6 +359,21 @@ class move_pillbottle_pad_enhanced(Base_Task):
                              functional_point_id=0,
                              pre_dis_axis='fp',
                              **place_args))
+
+    def play_once(self):
+        arm_tag = ArmTag(self.active_arm_side)
+
+        if self.robot_type == "origami-v2":
+            if not self.bottle_lying and not self.single_arm_mode:
+                start_x = self.pillbottle.get_pose().p[0]
+                pad_x = self.pad.get_pose().p[0]
+                if start_x * pad_x < 0 and abs(pad_x) > abs(start_x) + 0.07:
+                    arm_tag = arm_tag.opposite
+
+        if self.robot_type == "origami-v2" and not self.bottle_lying:
+            self._origami_upright_transfer(arm_tag)
+        else:
+            self._transfer_bottle(arm_tag)
 
         self.info["info"] = {
             "{A}": f"080_pillbottle/base{self.pillbottle_id}",

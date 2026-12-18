@@ -81,31 +81,93 @@ class put_object_cabinet(Base_Task):
         self.add_prohibit_area(self.cabinet, padding=0.01)
         self.prohibited_area.append([-0.15, -0.3, 0.15, 0.3])
 
+    def _open_drawer(self, arm):
+        # Keep the fingers above and below the handle. Screen the full pull
+        # before closing, including the folded-arm end of the stroke.
+        center = np.asarray(self.cabinet.get_contact_point(0)[:3])
+        sign = 1 if arm == "left" else -1
+        planner = getattr(self.robot, f"{arm}_planner")
+        for shift in (-0.055, 0., 0.05):
+            for roll in (sign * np.pi / 2, -sign * np.pi / 2):
+                for yaw in (0.15, -0.15, 0.32, -0.32, 0.):
+                    poses = []
+                    for dy in (0., 0.04, 0.08, 0.12):
+                        if self.robot_type == "origami-v2":
+                            # Leave room for the fingers below the upper drawer.
+                            dy *= 1.22
+                        for sweep in (0., 0.18, -0.18, 0.36, -0.36, 0.54, -0.54):
+                            angle = np.pi / 2 - sign * (yaw + sweep)
+                            frame = t3d.euler.euler2mat(roll, 0., angle)
+                            grasp = center + [sign * shift, -dy, -0.004] - 0.118 * frame[:, 0]
+                            quat = t3d.quaternions.mat2quat(frame)
+                            segment = [np.r_[grasp, quat]]
+                            if not poses:
+                                segment.insert(0, np.r_[grasp - frame[:, 0] * 0.05, quat])
+                            if not self.need_plan or all(planner.reachable([
+                                    self.robot._trans_from_gripper_to_endlink(p, arm) for p in segment])):
+                                poses.extend(segment)
+                                break
+                        else:
+                            break
+                    if len(poses) != 5:
+                        continue
+                    self.move((arm, [Action(arm, "move", target_pose=p) for p in poses[:2]] + [Action(arm, "close")]))
+                    for point in poses[2:]:
+                        self.move(self.move_to_pose(arm, point.tolist()))
+                    if self.plan_success and self.cabinet.get_functional_point(0)[1] > 0.025:
+                        raise UnStableError("Drawer did not open far enough")
+                    return
+        raise UnStableError("No reachable drawer pull")
+
     def play_once(self):
         arm_tag = ArmTag("right" if self.object.get_pose().p[0] > 0 else "left")
         self.arm_tag = arm_tag
         self.origin_z = self.object.get_pose().p[2]
 
-        # Grasp the object and grasp the drawer bar
-        self.move(self.grasp_actor(self.object, arm_tag=arm_tag, pre_grasp_dis=0.1))
-        self.move(self.grasp_actor(self.cabinet, arm_tag=arm_tag.opposite, pre_grasp_dis=0.05))
-
-        # Pull the drawer
-        for _ in range(4):
-            self.move(self.move_by_displacement(arm_tag=arm_tag.opposite, y=-0.04))
-
-        # Lift the object
-        self.move(self.move_by_displacement(arm_tag=arm_tag, z=0.15))
-
-        # Place the object into the cabinet
-        target_pose = self.cabinet.get_functional_point(0)
-        self.move(self.place_actor(
-            self.object,
-            arm_tag=arm_tag,
-            target_pose=target_pose,
-            pre_dis=0.13,
-            dis=0.1,
-        ))
+        if self.robot_type == "origami-v2":
+            self.move(self.grasp_actor(self.object, arm_tag, pre_grasp_dis=0.1, gripper_pos=0.09))
+            if not self.plan_success:
+                return self.info
+            self._open_drawer(arm_tag.opposite)
+            if not self.plan_success:
+                return self.info
+            # Clear the drawer lip before crossing it. Fold the wrist inward
+            # on the lift when a straight rise would exceed the arm's reach.
+            side = -1 if arm_tag == "left" else 1
+            start = np.asarray(self.get_arm_pose(arm_tag))
+            planner = getattr(self.robot, f"{arm_tag}_planner")
+            lifts = [np.r_[start[:3] + [-side * dx, dy, dz], start[3:]]
+                     for dz in (0.145, 0.158) for dx, dy in ((0., 0.), (0.045, 0.), (0.075, 0.04), (0., 0.06))]
+            if self.need_plan:
+                valid = planner.reachable([self.robot._trans_from_gripper_to_endlink(p, arm_tag) for p in lifts])
+                if not np.any(valid):
+                    raise UnStableError("No reachable lift above drawer lip")
+                self.move(self.move_to_pose(arm_tag, lifts[np.argmax(valid)].tolist()))
+            else:
+                self.move(self.move_to_pose(arm_tag, lifts[0].tolist()))
+            if not self.plan_success:
+                return self.info
+            if self.object.get_pose().p[2] < 0.86:
+                raise UnStableError("Object slipped before crossing drawer lip")
+            target = np.asarray(self.cabinet.get_functional_point(0)[:3])
+            center = target + [side * 0.015, 0.003, 0.098]
+            self.move(self._origami_upright_place(
+                self.object, arm_tag, center, [0, 0.5, -0.5, 1., -1., 1.5, -1.5, 2., -2., np.pi], approach=0.06,
+            ))
+        else:
+            self.move(self.grasp_actor(self.object, arm_tag=arm_tag, pre_grasp_dis=0.1))
+            self.move(self.grasp_actor(self.cabinet, arm_tag=arm_tag.opposite, pre_grasp_dis=0.05))
+            for _ in range(4):
+                self.move(self.move_by_displacement(arm_tag=arm_tag.opposite, y=-0.04))
+            self.move(self.move_by_displacement(arm_tag=arm_tag, z=0.15))
+            target_pose = self.cabinet.get_functional_point(0)
+            self.move(self.place_actor(
+                self.object,
+                arm_tag=arm_tag,
+                target_pose=target_pose,
+                pre_dis=0.13,
+                dis=0.1,
+            ))
 
         self.info["info"] = {
             "{A}": f"{self.selected_modelname}/base{self.selected_model_id}",

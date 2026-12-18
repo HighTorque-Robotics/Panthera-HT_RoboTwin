@@ -119,17 +119,30 @@ class blocks_ranking_size(Base_Task):
 
     def pick_and_place_block(self, block, target_pose=None):
         block_pose = block.get_pose().p
+        # Shallow insertion keeps the finger pads clear of the smallest block's base.
+        origami = self.robot_type == "origami-v2"
+        approach = dict(pre_grasp_dis=0.09)
+        if origami:
+            half_width = block.config["scale"][0]
+            travel = self.robot.left_gripper_scale[1]
+            approach = dict(pre_grasp_dis=0.065, grasp_dis=0.01,
+                            gripper_pos=max(0., (half_width - 0.008) / travel))
         arm_tag = ArmTag("left" if block_pose[0] < 0 else "right")
 
         if (not self.single_arm_mode and self.last_gripper is not None and self.last_gripper != arm_tag):
             self.move(
-                self.grasp_actor(block, arm_tag=arm_tag, pre_grasp_dis=0.09),  # arm_tag
+                self.grasp_actor(block, arm_tag=arm_tag, **approach),  # arm_tag
                 self.back_to_origin(arm_tag=arm_tag.opposite),  # arm_tag.opposite
             )
         else:
-            self.move(self.grasp_actor(block, arm_tag=arm_tag, pre_grasp_dis=0.09))  # arm_tag
+            self.move(self.grasp_actor(block, arm_tag=arm_tag, **approach))  # arm_tag
 
         self.move(self.move_by_displacement(arm_tag=arm_tag, z=0.07))  # arm_tag
+        if origami and self.plan_success:
+            # Avoid carrying on with an empty or badly off-centre grasp.
+            lifted = block.get_pose().p - block_pose
+            if lifted[2] < 0.045 or np.linalg.norm(lifted[:2]) > 0.035:
+                raise UnStableError("Block slipped during lift")
 
         self.move(
             self.place_actor(
@@ -138,10 +151,17 @@ class blocks_ranking_size(Base_Task):
                 arm_tag=arm_tag,
                 functional_point_id=0,
                 pre_dis=0.09,
-                dis=0.02,
-                constrain="align",
+                dis=0.012 if origami else 0.02,
+                constrain="free" if origami else "align",
+                pre_dis_axis="fp" if origami else "grasp",
+                is_open=not origami,
             ))
-        self.move(self.move_by_displacement(arm_tag=arm_tag, z=0.07, move_axis="arm"))  # arm_tag
+        if origami:
+            # Leave room to withdraw without sweeping a neighbouring block.
+            self.move(self.open_gripper(arm_tag, min(1., (half_width + 0.016) / travel)))
+        self.move(self.move_by_displacement(arm_tag=arm_tag, z=0.075 if origami else 0.07, move_axis="arm"))
+        if origami:
+            self.move(self.open_gripper(arm_tag))
 
         self.last_gripper = arm_tag
         return str(arm_tag)

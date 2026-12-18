@@ -45,7 +45,20 @@ class click_alarmclock(Base_Task):
         # Determine which arm to use based on alarm clock position.
         arm_tag = ArmTag("right" if self.alarm.get_pose().p[0] > 0 else "left")
 
-        if "panthera-6dof" in self.robot_type:
+        if self.robot_type == "origami-v2":
+            # Aim the closed fingertips at the button, then descend vertically.
+            point = np.array(self.alarm.get_contact_point(0)[:3])
+            rotation = t3d.euler.euler2mat(0, 0.8, np.pi / 2 + (-0.35 if arm_tag == "left" else 0.35))
+            quat = t3d.quaternions.mat2quat(rotation).tolist()
+            bias = getattr(self.robot, f"{arm_tag}_gripper_bias")
+            press = point - (0.12 - bias) * rotation[:, 0]
+            above = (press + [0, 0, 0.04]).tolist() + quat
+            self.move(self.close_gripper(arm_tag))
+            self.move(self.move_to_pose(arm_tag, above))
+            self.move(self.move_to_pose(arm_tag, press.tolist() + quat))
+            self.check_success()
+            self.move(self.move_to_pose(arm_tag, above))
+        elif "panthera-6dof" in self.robot_type:
             pre_pose, press_pose = self.choose_grasp_pose(
                 self.alarm,
                 arm_tag=arm_tag,

@@ -70,14 +70,154 @@ class put_bottles_dustbin(Base_Task):
         self.delay(2)
         self.right_middle_pose = [0, 0.0, 0.88, 0, 1, 0, 0]
 
+    def _origami_discard(self, bottle, arm):
+        left, right = ArmTag("left"), ArmTag("right")
+
+        def pinch(side, center, pitch, yaw, insertion):
+            frame = t3d.euler.euler2mat(0, pitch, yaw)
+            bias = getattr(self.robot, f"{side}_gripper_bias")
+
+            def pose(distance):
+                wrist = center - (0.12 - bias + distance) * frame[:, 0]
+                return wrist.tolist() + t3d.quaternions.mat2quat(frame).tolist()
+
+            if self.robot_type == "origami-v2":
+                # A steep pickup on the near side leaves room to descend
+                # past the rim. Far bottles still require a shallow reach.
+                planner = getattr(self.robot, f"{side}_planner")
+                for tilt in ((0.38, 0.51, pitch, 0.62) if not far else (pitch, 0.28, 0.08)):
+                    for delta in (0., 0.18, -0.18):
+                        frame = t3d.euler.euler2mat(0, tilt, yaw + delta)
+                        route = [pose(0.055), pose(-insertion)]
+                        if self.need_plan and not all(planner.reachable([
+                                self.robot._trans_from_gripper_to_endlink(p, side) for p in route])):
+                            continue
+                        self.move((side, [
+                            Action(side, "move", target_pose=route[0]),
+                            Action(side, "move", target_pose=route[1], constraint_pose=[1, 1, 1, 0, 0, 0]),
+                            Action(side, "close", target_gripper_pos=0.04 if far else 0.12),
+                        ]))
+                        return
+                raise UnStableError("No reachable bottle grasp")
+            self.move((side, [
+                Action(side, "move", target_pose=pose(0.05)),
+                Action(side, "move", target_pose=pose(-insertion),
+                       constraint_pose=[1, 1, 1, 0, 0, 0]),
+                Action(side, "close"),
+            ]))
+
+        # Aim at the neck. The top is much closer to shoulder height than the body.
+        height = bottle.config["extents"][1] * bottle.config["scale"][1]
+        center = bottle.get_pose().p + [0., 0., height - 0.025]
+        shoulder = getattr(self.robot, f"{arm}_arm_joints")[1].global_pose.p
+        radial = center - shoulder
+        far = radial[1] > 0.53
+        if not far:
+            center[2] -= 0.03
+        if self.robot_type == "origami-v2":
+            if not far:
+                center[2] = bottle.get_pose().p[2] + min(0.164, height - 0.066)
+        pinch(arm, center, 0.18 if far else 0.27, np.arctan2(radial[1], radial[0]), 0.009)
+        self.move(self.move_by_displacement(arm, y=-0.12 if far else -0.015, z=0.07 if far else 0.06))
+        if not self.plan_success:
+            return
+        if bottle.get_pose().p[2] < 0.77:
+            raise UnStableError("Bottle slipped during the first lift")
+        if arm == right:
+            if self.robot_type == "origami-v2":
+                # Transfer via a standing bottle, so the left arm can take
+                # the upper body without trapping the opposite gripper.
+                stage = np.array([-0.015, -0.075, 0.744 + self.table_z_bias])
+                self.move(self._origami_upright_place(
+                    bottle, right, stage, (0.55, 0.35, 0.75, 0.15, 0.95, 0., -0.35, 1.25), approach=0.045))
+                self.move(self.move_by_displacement(right, z=0.075, move_axis="arm"))
+                self.move(self.back_to_origin(right))
+                if not self.plan_success:
+                    return
+                self.delay(30)
+                if bottle.get_pose().to_transformation_matrix()[2, 1] < 0.96:
+                    raise UnStableError("Bottle tipped during the handover")
+                return self._origami_discard(bottle, left)
+            # Keep the receiving fingers clear of the neck grasp.
+            middle = np.array([0.025, -0.045, 0.80])
+            # Turn the giving wrist towards the midline while keeping the
+            # bottle upright. The receiving hand comes in below the neck.
+            hold_arm, hold = self._origami_upright_place(
+                bottle, right, middle, (0.55, 0.7, 0.4, 0.85, 0.25), approach=0.025)
+            self.move((hold_arm, hold[:2]))
+            if not self.plan_success:
+                return
+            pinch(left, bottle.get_pose().p + [0., 0., 0.057], 0.18, 0.90, 0.012)
+            self.move(self.open_gripper(right))
+            self.move(self.move_by_displacement(right, x=0.065, y=-0.04))
+            self.move(self.back_to_origin(right))
+        if not self.plan_success:
+            return
+        # Carry the base over the near rim before lowering into the bin.
+        target = self.dustbin.get_pose().p + [0.05, -0.065, 0.795]
+        if self.robot_type == "origami-v2":
+            # Keep the three releases apart inside the near side of the bin.
+            deposited = sum(b.get_pose().p[2] < 0.7 for b in self.bottles)
+            target[:2] = [(-0.37, -0.05), (-0.37, -0.15), (-0.36, 0.05)][min(deposited, 2)]
+        turn = 1.25 if arm == right else 0.55
+        side, route = self._origami_upright_place(
+            bottle, left, target, [turn + d for d in (0., -0.25, 0.25, -0.5, 0.5)], approach=0.025)
+        self.move((side, route[:2]))
+        if not self.plan_success:
+            return
+        # Pivot about the measured base so that lowering the wrist does not
+        # swing the bottle into the rim. Screen the deeper routes first.
+        ee = np.asarray(self.get_arm_pose(left))
+        base = bottle.get_pose().p
+        if np.linalg.norm(base - target) > 0.05:
+            raise UnStableError("Bottle slipped during transfer to the bin")
+        frame = t3d.quaternions.quat2mat(ee[3:])
+        poses = []
+        if self.robot_type == "origami-v2":
+            # Turn around the base to lower the bottle as far as the
+            # shoulder and the rim allow before releasing.
+            for depth in (0.44, 0.435, 0.42, 0.40, 0.38, 0.36, 0.34, 0.32, 0.30, 0.28):
+                for pitch in (0., 0.16, 0.30):
+                    turn = t3d.axangles.axangle2mat(frame[:, 1], pitch)
+                    wrist = base + turn @ (ee[:3] - base) - [0., 0., depth]
+                    poses.append(wrist.tolist() + t3d.quaternions.mat2quat(turn @ frame).tolist())
+        for depth in (0.27, 0.23, 0.19, 0.16, 0.13, 0.10, 0.075, 0.05):
+            for pitch in (0., 0.18, 0.35):
+                turn = t3d.axangles.axangle2mat(frame[:, 1], pitch)
+                wrist = base + turn @ (ee[:3] - base) - [0., 0., depth]
+                poses.append(wrist.tolist() + t3d.quaternions.mat2quat(turn @ frame).tolist())
+        for start in range(0, len(poses), 10):
+            batch = poses[start:start + 10]
+            if not self.need_plan:
+                lower = batch[0]
+                break
+            tools = [self.robot._trans_from_gripper_to_endlink(p, left) for p in batch]
+            valid = self.robot.left_planner.reachable(tools)
+            if any(valid):
+                lower = batch[np.argmax(valid)]
+                break
+        else:
+            raise UnStableError("No reachable lowering pose inside the bin")
+        self.move(self.move_to_pose(left, lower))
+        self.move(self.open_gripper(left))
+        self.move(self.move_to_pose(left, ee))
+        self.move(self.back_to_origin(left))
+
     def play_once(self):
         # Sort bottles based on their x and y coordinates
         bottle_lst = sorted(self.bottles, key=lambda x: [x.get_pose().p[0] > 0, x.get_pose().p[1]])
 
         for i in range(self.bottle_num):
+            # A failed prior motion leaves no actions to offset for the next grasp.
+            if self.robot_type == "origami-v2" and not self.plan_success:
+                break
             bottle = bottle_lst[i]
             # Determine which arm to use based on bottle's x position
             arm_tag = ArmTag("left" if bottle.get_pose().p[0] < 0 else "right")
+
+            if self.robot_type == "origami-v2":
+                self._origami_discard(bottle, arm_tag)
+                continue
 
             delta_dis = 0.06
 

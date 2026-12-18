@@ -15,3 +15,6 @@ ur5-wsg:
 
 panthera-6dof:
   file_path: "./assets/embodiments/panthera-6dof"
+
+origami-v2:
+  file_path: "./assets/embodiments/origami-v2"

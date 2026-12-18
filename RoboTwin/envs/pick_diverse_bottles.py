@@ -1,4 +1,5 @@
 from ._base_task import Base_Task
+from .pick_dual_bottles import _origami_pick_pair
 from .utils import *
 import sapien
 from copy import deepcopy
@@ -47,6 +48,18 @@ class pick_diverse_bottles(Base_Task):
         self.right_target_pose = [0.06, -0.105, 1, 0, 1, 0, 0]
 
     def play_once(self):
+        if self.robot_type == "origami-v2":
+            _origami_pick_pair(self)
+        else:
+            self._pick_pair()
+
+        self.info["info"] = {
+            "{A}": f"001_bottle/base{self.bottle1_id}",
+            "{B}": f"001_bottle/base{self.bottle2_id}",
+        }
+        return self.info
+
+    def _pick_pair(self):
         # Determine which arm to use for each bottle based on their x-coordinate position
         bottle1_arm_tag = ArmTag("left")
         bottle2_arm_tag = ArmTag("right")
@@ -84,12 +97,6 @@ class pick_diverse_bottles(Base_Task):
                 is_open=False,
             ),
         )
-
-        self.info["info"] = {
-            "{A}": f"001_bottle/base{self.bottle1_id}",
-            "{B}": f"001_bottle/base{self.bottle2_id}",
-        }
-        return self.info
 
     def check_success(self):
         bottle1_target = self.left_target_pose[:2]

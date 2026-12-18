@@ -91,21 +91,31 @@ class place_mouse_pad(Base_Task):
         arm_tag = ArmTag("right" if self.mouse.get_pose().p[0] > 0 else "left")
 
         # Grasp the mouse with the selected arm
+        if self.robot_type == "origami-v2":
+            start_height = self.mouse.get_pose().p[2]
         self.move(self.grasp_actor(self.mouse, arm_tag=arm_tag, pre_grasp_dis=0.1))
 
         # Lift the mouse upward by 0.1 meters in z-direction
         self.move(self.move_by_displacement(arm_tag=arm_tag, z=0.1))
 
         # Place the mouse at the target location with alignment constraint
-        self.move(
-            self.place_actor(
-                self.mouse,
-                arm_tag=arm_tag,
-                target_pose=self.target_pose,
-                constrain="align",
-                pre_dis=0.07,
-                dis=0.005,
-            ))
+        if self.robot_type == "origami-v2":
+            goal = np.array(self.target_pose[:3])
+            goal[2] = start_height + 0.009
+            turn = t3d.quaternions.quat2mat([0.70710678, 0.70710678, 0, 0]) @ self.mouse.get_pose().to_transformation_matrix()[:3, :3].T
+            yaw = np.arctan2(turn[1, 0], turn[0, 0])
+            self.move(self._origami_upright_place(self.mouse, arm_tag, goal, [yaw, yaw + np.pi]))
+            self.delay(30)
+        else:
+            self.move(
+                self.place_actor(
+                    self.mouse,
+                    arm_tag=arm_tag,
+                    target_pose=self.target_pose,
+                    constrain="align",
+                    pre_dis=0.07,
+                    dis=0.005,
+                ))
 
         # Record information about the objects and arm used in the task
         self.info["info"] = {

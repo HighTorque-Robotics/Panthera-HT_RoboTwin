@@ -88,6 +88,10 @@ class stack_blocks_three(Base_Task):
         block_pose = block.get_pose().p
         arm_tag = ArmTag("left" if block_pose[0] < 0 else "right")
 
+        if self.robot_type == "origami-v2" and self.last_gripper == arm_tag:
+            # Leave the growing tower vertically before reaching down again.
+            self.move(self.back_to_origin(arm_tag))
+
         if (not self.single_arm_mode and self.last_gripper is not None and self.last_gripper != arm_tag):
             self.move(
                 self.grasp_actor(block, arm_tag=arm_tag, pre_grasp_dis=0.09),  # arm_tag
@@ -97,6 +101,11 @@ class stack_blocks_three(Base_Task):
             self.move(self.grasp_actor(block, arm_tag=arm_tag, pre_grasp_dis=0.09))  # arm_tag
 
         self.move(self.move_by_displacement(arm_tag=arm_tag, z=0.07))  # arm_tag
+        if self.robot_type == "origami-v2" and self.plan_success:
+            # Avoid carrying on with an empty or badly off-centre grasp.
+            lifted = block.get_pose().p - block_pose
+            if lifted[2] < 0.045 or np.linalg.norm(lifted[:2]) > 0.035:
+                raise UnStableError("Block slipped during lift")
 
         if self.last_actor is None:
             target_pose = [0, -0.13, 0.75 + self.table_z_bias, 0, 1, 0, 0]
@@ -113,7 +122,8 @@ class stack_blocks_three(Base_Task):
                 dis=0.,
                 pre_dis_axis="fp",
             ))
-        self.move(self.move_by_displacement(arm_tag=arm_tag, z=0.07))  # arm_tag
+        retreat = 0.045 if self.robot_type == "origami-v2" and block is self.block3 else 0.07
+        self.move(self.move_by_displacement(arm_tag=arm_tag, z=retreat))
 
         self.last_gripper = arm_tag
         self.last_actor = block

@@ -59,25 +59,48 @@ class beat_block_hammer(Base_Task):
         # Determine which arm to use based on block position (left if block is on left side, else right)
         arm_tag = ArmTag("left" if block_pose[0] < 0 else "right")
 
-        # Grasp the hammer with the selected arm
-        self.move(self.grasp_actor(self.hammer, arm_tag=arm_tag, pre_grasp_dis=0.12, grasp_dis=0.01))
-        # Move the hammer upwards
-        self.move(self.move_by_displacement(arm_tag, z=0.07, move_axis="arm"))
+        if self.robot_type == "origami-v2":
+            self._strike_from_above(arm_tag)
+        else:
+            # Grasp the hammer with the selected arm
+            self.move(self.grasp_actor(self.hammer, arm_tag=arm_tag, pre_grasp_dis=0.12, grasp_dis=0.01))
+            # Move the hammer upwards
+            self.move(self.move_by_displacement(arm_tag, z=0.07, move_axis="arm"))
 
-        # Place the hammer on the block's functional point (position 1)
-        self.move(
-            self.place_actor(
-                self.hammer,
-                target_pose=self.block.get_functional_point(1, "pose"),
-                arm_tag=arm_tag,
-                functional_point_id=0,
-                pre_dis=0.06,
-                dis=0,
-                is_open=False,
-            ))
+            # Place the hammer on the block's functional point (position 1)
+            self.move(
+                self.place_actor(
+                    self.hammer,
+                    target_pose=self.block.get_functional_point(1, "pose"),
+                    arm_tag=arm_tag,
+                    functional_point_id=0,
+                    pre_dis=0.06,
+                    dis=0,
+                    is_open=False,
+                ))
 
         self.info["info"] = {"{A}": "020_hammer/base0", "{a}": str(arm_tag)}
         return self.info
+
+    def _strike_from_above(self, arm_tag):
+        # Move down over the handle so the wrist clears the chest.
+        yaw = np.pi / 2 + (0.5 if arm_tag == "right" else -0.5)
+        rotation = t3d.euler.euler2mat(0, 0.6, yaw)
+        quat = t3d.quaternions.mat2quat(rotation).tolist()
+        grasp = self.hammer.get_contact_point(0, "pose").p - 0.12 * rotation[:, 0]
+        for point in (grasp + [0, 0, 0.12], grasp):
+            self.move(self.move_to_pose(arm_tag, point.tolist() + quat))
+        # Leave a small gap to avoid ejecting the light hammer during closure.
+        self.move(self.close_gripper(arm_tag, pos=0.18))
+        self.move(self.move_by_displacement(arm_tag, z=0.065))
+
+        # Compensate for the hammer turning slightly in the fingers during lift.
+        target = self.block.get_functional_point(1, "pose").p
+        for height in (0.04, 0.003):
+            if not self.plan_success:
+                break
+            delta = target - self.hammer.get_functional_point(0, "pose").p
+            self.move(self.move_by_displacement(arm_tag, x=delta[0], y=delta[1], z=delta[2] + height))
 
     def check_success(self):
         hammer_target_pose = self.hammer.get_functional_point(0, "pose").p

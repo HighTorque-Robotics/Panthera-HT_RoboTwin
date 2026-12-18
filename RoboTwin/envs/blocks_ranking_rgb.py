@@ -140,6 +140,11 @@ class blocks_ranking_rgb(Base_Task):
             self.move(self.grasp_actor(block, arm_tag=arm_tag, pre_grasp_dis=0.09))  # arm_tag
 
         self.move(self.move_by_displacement(arm_tag=arm_tag, z=0.07))  # arm_tag
+        if self.robot_type == "origami-v2" and self.plan_success:
+            # Avoid carrying on with an empty or badly off-centre grasp.
+            lifted = block.get_pose().p - block_pose
+            if lifted[2] < 0.045 or np.linalg.norm(lifted[:2]) > 0.035:
+                raise UnStableError("Block slipped during lift")
 
         self.move(
             self.place_actor(

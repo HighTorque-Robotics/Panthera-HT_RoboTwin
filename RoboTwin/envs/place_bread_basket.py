@@ -89,6 +89,32 @@ class place_bread_basket(Base_Task):
 
         self.add_prohibit_area(self.breadbasket, padding=0.05)
 
+    def _origami_load_basket(self):
+        # Take the nearer piece first and vacate the narrow opening before
+        # the other hand enters. The basket may shift slightly after release.
+        order = sorted(self.bread, key=lambda bread: bread.get_pose().p[1])
+        arms = [ArmTag("left" if b.get_pose().p[0] < 0 else "right") for b in order]
+        for index, (bread, arm) in enumerate(zip(order, arms)):
+            start_z = bread.get_pose().p[2]
+            self.move(self.grasp_actor(bread, arm, pre_grasp_dis=0.07, gripper_pos=0.30))
+            self.move(self.move_by_displacement(arm, z=0.125))
+            if not self.plan_success or bread.get_pose().p[2] < start_z + 0.09:
+                self.plan_success = False
+                break
+            center = self.breadbasket.get_functional_point(0, "pose").p
+            # Keep the two landings separated and use the near wrist's side first.
+            side = -1 if arms[0] == "left" else 1
+            offset = side * (0.030 if index == 0 else -0.030) if len(order) > 1 else side * 0.012
+            goal = center + [offset, 0.012, 0.053]
+            turns = [0., -0.35, 0.35, -0.7, 0.7, -1.05, 1.05, -1.4, 1.4, np.pi]
+            self.move(self._origami_upright_place(bread, arm, goal, turns, approach=0.038))
+            self.move(self.move_by_displacement(arm, z=0.06))
+            if index + 1 < len(order):
+                self.move(self.back_to_origin(arm))
+            if not self.plan_success:
+                break
+        return "dual" if arms[0] != arms[-1] else str(arms[0])
+
     def play_once(self):
 
         def remove_bread(id, num):
@@ -161,7 +187,9 @@ class place_bread_basket(Base_Task):
 
         arm_info = None
         # Check if there's only one bread or both are on the same side
-        if (len(self.bread) <= 1 or (self.bread[0].get_pose().p[0] * self.bread[1].get_pose().p[0]) > 0):
+        if self.robot_type == "origami-v2":
+            arm_info = self._origami_load_basket()
+        elif (len(self.bread) <= 1 or (self.bread[0].get_pose().p[0] * self.bread[1].get_pose().p[0]) > 0):
             if len(self.bread) == 1:
                 # Handle single bread case
                 remove_bread(0, 0)

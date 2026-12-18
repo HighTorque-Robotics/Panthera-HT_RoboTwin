@@ -60,7 +60,10 @@ class dump_bin_bigbin(Base_Task):
                 name="garbage",
             )
             self.sphere_lst.append(sphere)
-            self.sphere_lst[-1].find_component_by_type(sapien.physx.PhysxRigidDynamicComponent).mass = 0.0001
+            body = sphere.find_component_by_type(sapien.physx.PhysxRigidDynamicComponent)
+            if self.robot_type == "origami-v2":
+                body.inertia = body.inertia * (0.0001 / body.mass)
+            body.mass = 0.0001
 
         self.add_prohibit_area(self.deskbin, padding=0.04)
         self.prohibited_area.append([-0.2, -0.2, 0.2, 0.2])

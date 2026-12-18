@@ -97,6 +97,7 @@ class place_burger_fries(Base_Task):
                              functional_point_id=0,
                              constrain="free",
                              pre_dis=0.1,
+                             dis=0.04 if self.robot_type == "origami-v2" else 0.02,
                              pre_dis_axis='fp'), )
 
         # Move up after placing
@@ -109,6 +110,7 @@ class place_burger_fries(Base_Task):
                              functional_point_id=0,
                              constrain="free",
                              pre_dis=0.1,
+                             dis=0.04 if self.robot_type == "origami-v2" else 0.02,
                              pre_dis_axis='fp'),
             self.back_to_origin(arm_tag=arm_tag_left),
         )

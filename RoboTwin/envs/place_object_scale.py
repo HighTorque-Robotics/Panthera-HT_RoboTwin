@@ -104,20 +104,41 @@ class place_object_scale(Base_Task):
         # Grasp the object with the selected arm
         self.move(self.grasp_actor(self.object, arm_tag=self.arm_tag))
 
-        # Lift the object up by 0.15 meters in z-axis
-        self.move(self.move_by_displacement(arm_tag=self.arm_tag, z=0.15))
+        if self.robot_type == "origami-v2":
+            # Allow yaw around the tray center if the original wrist heading
+            # cannot reach both ends of the descent.
+            start = self.object.get_pose().p.copy()
+            self.move(self.move_by_displacement(self.arm_tag, z=0.105))
+            if self.plan_success and self.object.get_pose().p[2] < start[2] + 0.06:
+                raise UnStableError("Object slipped before transfer to scale")
+            if not self.plan_success:
+                return self.info
+            target = self.scale.get_functional_point(0)
+            ee = self.get_arm_pose(self.arm_tag)
+            center = ee[:3] + (target[:3] - self.object.get_pose().p)
+            pre = (center + [0, 0, 0.06]).tolist() + list(ee[3:])
+            goal = (center + [0, 0, 0.006]).tolist() + list(ee[3:])
+            if self.need_plan:
+                pre, goal = self._reachable_placement(self.arm_tag, target, pre, goal)
+            self.move(self.move_to_pose(self.arm_tag, pre))
+            self.move(self.move_to_pose(self.arm_tag, goal))
+            self.move(self.open_gripper(self.arm_tag))
+            self.delay(35)
+        else:
+            # Lift the object up by 0.15 meters in z-axis
+            self.move(self.move_by_displacement(arm_tag=self.arm_tag, z=0.15))
 
-        # Place the object on the scale's functional point with free constraint,
-        # using pre-placement distance of 0.05m and final placement distance of 0.005m
-        self.move(
-            self.place_actor(
-                self.object,
-                arm_tag=self.arm_tag,
-                target_pose=self.scale.get_functional_point(0),
-                constrain="free",
-                pre_dis=0.05,
-                dis=0.005,
-            ))
+            # Place the object on the scale's functional point with free constraint,
+            # using pre-placement distance of 0.05m and final placement distance of 0.005m
+            self.move(
+                self.place_actor(
+                    self.object,
+                    arm_tag=self.arm_tag,
+                    target_pose=self.scale.get_functional_point(0),
+                    constrain="free",
+                    pre_dis=0.05,
+                    dis=0.005,
+                ))
 
         # Record information about the objects and arm used for the task
         self.info["info"] = {

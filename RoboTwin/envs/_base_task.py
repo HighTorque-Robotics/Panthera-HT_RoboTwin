@@ -134,6 +134,12 @@ class Base_Task(gym.Env):
 
         self.create_table_and_wall(table_xy_bias=table_xy_bias, table_height=0.74)
         self.load_robot(**kwags)
+        if self.robot_type == "origami-v2" and self.need_plan:
+            center = [*table_xy_bias, 0.715 + self.table_z_bias]
+            for planner in (self.robot.left_planner, self.robot.right_planner):
+                planner.reset_table(center)
+                if planner.origami_peer is not None:
+                    planner.origami_peer.bind(self.robot.left_entity)
         self.load_camera(**kwags)
         if self.single_arm_mode:
             self.single_arm_setup = self.validate_single_arm_setup()
@@ -1005,6 +1011,12 @@ class Base_Task(gym.Env):
                 self.plan_success = False
                 return  # TODO
 
+        if self.robot_type == "origami-v2" and self.need_plan:
+            from .robot.origami_collision import paths_clear
+            if not self.plan_success or not paths_clear(self.robot, left_result["position"], right_result["position"]):
+                self.plan_success = False
+                return
+
         if save_freq != None:
             self._take_picture()
 
@@ -1388,6 +1400,100 @@ class Base_Task(gym.Env):
         except Exception:
             return float("inf")
 
+    def _choose_reachable_grasp(self, actor, arm_tag, pre_dis, target_dis, contact_point_id):
+        """Keep the contact's closing axis and check both ends of the approach."""
+        side = str(arm_tag)
+        planner = getattr(self.robot, side + "_planner")
+        entity = getattr(self.robot, side + "_entity")
+        if contact_point_id is None:
+            ids = [i for i, _ in actor.iter_contact_points()]
+        else:
+            ids = np.atleast_1d(contact_point_id)
+        settings = self.robot.grasp_approach
+        steep = actor.get_name() in settings.get("steep_contacts", ())
+        if self.robot_type == "origami-v2" and self.task_name in (
+            "place_bread_skillet", "place_bread_basket", "place_mouse_pad", "place_cans_plasticbox",
+        ):
+            steep = True
+        preferred = [0, 0.2, -0.98] if steep else [0, 0.76, -0.65]
+        insertion = settings.get("insertion_offset", {}).get(actor.get_name(), 0.0)
+        candidates = []
+        for i in ids:
+            contact = actor.get_contact_point(int(i), "matrix")
+            if contact is None:
+                continue
+            center = contact[:3, 3]
+            rotation = contact[:3, :3] @ np.array([[0, 0, 1], [-1, 0, 0], [0, -1, 0]])
+            for angle in np.linspace(*settings["pitch_range"], 21):
+                frame = rotation @ t3d.euler.euler2mat(0, angle, 0)
+                direction = frame[:, 0]
+                # Prefer a downward approach from the front, with level fingers.
+                score = direction @ preferred - abs(frame[2, 1])
+                if score < -0.3:
+                    continue
+                # Limit insertion on thin objects so a fingertip clears the table.
+                depth = target_dis - insertion
+                if direction[2] < -0.1:
+                    bias = getattr(self.robot, side + "_gripper_bias")
+                    clearance = 0.745 + self.table_z_bias
+                    if self.robot_type == "origami-v2" and self.task_name == "grab_roller":
+                        clearance += 0.002
+                    if self.robot_type == "origami-v2" and self.task_name == "place_burger_fries":
+                        # Account for the vertical projection of the open half-span.
+                        clearance += 0.10 * abs(frame[2, 1])
+                    depth = max(depth, (center[2] - clearance) / direction[2] - bias)
+                for flip in (1, -1):
+                    rot = frame @ np.diag([1, flip, flip])
+                    quat = t3d.quaternions.mat2quat(rot).tolist()
+                    pre = (center - (0.12 + pre_dis) * direction).tolist() + quat
+                    goal = (center - (0.12 + depth) * direction).tolist() + quat
+                    candidates.append((score + 0.1 * rot[2, 2], pre, goal))
+
+        candidates.sort(key=lambda item: -item[0])
+        qpos = self.robot._planning_start(entity, entity.get_qpos())
+        indices = [planner.all_joints.index(name) for name in planner.active_joints_name]
+        # A shorter approach can keep the wrist clear of the torso on near-edge grasps.
+        primary = candidates.copy()
+        if pre_dis - target_dis > 0.055:
+            for score, pre, goal in primary:
+                mid = (0.45 * np.asarray(pre[:3]) + 0.55 * np.asarray(goal[:3])).tolist()
+                candidates.append((score, mid + goal[3:], goal))
+        if self.robot_type == "origami-v2" and pre_dis > 0.04:
+            # Keep the contact and closing direction. Only shorten the straight
+            # approach after the original paths have all been considered.
+            for distance in (0.06, 0.04):
+                if distance >= pre_dis:
+                    continue
+                for score, pre, goal in primary:
+                    delta = np.subtract(pre[:3], goal[:3])
+                    length = np.linalg.norm(delta)
+                    if length > distance + 0.002:
+                        point = goal[:3] + delta * (distance / length)
+                        candidates.append((score, point.tolist() + goal[3:], goal))
+        for start in range(0, len(candidates), ROTATE_NUM):
+            batch = candidates[start:start + ROTATE_NUM]
+            goals = [self.robot._trans_from_gripper_to_endlink(g, arm_tag) for _, _, g in batch]
+            pre_tools = [self.robot._trans_from_gripper_to_endlink(p, arm_tag) for _, p, _ in batch]
+            feasible = planner.reachable(goals)
+            if not any(feasible):
+                continue
+            for (_, pre, goal), reachable, ready in zip(batch, feasible, planner.reachable(pre_tools)):
+                if not reachable or not ready:
+                    continue
+                pre_tool = self.robot._trans_from_gripper_to_endlink(pre, arm_tag)
+                path = planner.plan_path(qpos, pre_tool, arms_tag=side)
+                if path["status"] != "Success":
+                    continue
+                if pre == goal:
+                    return pre, goal
+                start_q = qpos.copy()
+                start_q[indices] = path["position"][-1]
+                tool = self.robot._trans_from_gripper_to_endlink(goal, arm_tag)
+                path = planner.plan_path(start_q, tool, constraint_pose=[1, 1, 1, 0, 0, 0], arms_tag=side)
+                if path["status"] == "Success":
+                    return pre, goal
+        return None, None
+
     def choose_grasp_pose(
         self,
         actor: Actor,
@@ -1399,6 +1505,10 @@ class Base_Task(gym.Env):
         """Choose the best grasp while separating logical direction from execution."""
         if not self.plan_success:
             return None, None
+
+        approach = self.robot.grasp_approach
+        if approach and pre_dis != target_dis and actor.get_name() not in approach.get("legacy_contacts", ()):
+            return self._choose_reachable_grasp(actor, arm_tag, pre_dis, target_dis, contact_point_id)
 
         if not self.single_arm_mode:
             return self._choose_grasp_pose_for_arm(
@@ -1577,7 +1687,11 @@ class Base_Task(gym.Env):
         target_grasp_qpose = t3d.quaternions.mat2quat(target_grasp_matrix)
 
         grasp_bias = target_grasp_matrix @ res_matrix[:3, 3]
-        if pre_dis_axis == "grasp":
+        if (self.robot.grasp_approach and constrain == "align"
+                and self.task_name in self.robot.grasp_approach.get("free_yaw_tasks", ())
+                and isinstance(pre_dis_axis, str) and pre_dis_axis == "grasp"):
+            target_dis_vec = np.array([0.0, 0.0, -1.0])
+        elif pre_dis_axis == "grasp":
             target_dis_vec = target_grasp_matrix @ res_matrix[:3, 3]
             target_dis_vec /= np.linalg.norm(target_dis_vec)
         else:
@@ -1590,6 +1704,69 @@ class Base_Task(gym.Env):
             target_dis_vec /= np.linalg.norm(target_dis_vec)
         res_pose = (target_point - grasp_bias - pre_dis * target_dis_vec).tolist() + target_grasp_qpose.tolist()
         return res_pose
+
+    def _origami_upright_place(self, actor, arm, center, yaws, approach=0.055):
+        """Preserve the measured grasp while lowering onto a horizontal support."""
+        ee = np.asarray(self.get_arm_pose(arm))
+        offset = ee[:3] - actor.get_pose().p
+        orientation = t3d.quaternions.quat2mat(ee[3:])
+        routes = []
+        for yaw in yaws:
+            turn = t3d.euler.euler2mat(0, 0, yaw)
+            goal = np.r_[center + turn @ offset, t3d.quaternions.mat2quat(turn @ orientation)]
+            pre = goal.copy()
+            pre[2] += approach
+            routes.append((pre, goal))
+        planner = getattr(self.robot, f"{arm}_planner")
+        for start in range(0, len(routes), ROTATE_NUM // 2):
+            batch = routes[start:start + ROTATE_NUM // 2]
+            if self.need_plan and self.plan_success:
+                tools = [self.robot._trans_from_gripper_to_endlink(p, arm) for pair in batch for p in pair]
+                feasible = np.reshape(planner.reachable(tools), (-1, 2))
+                if not feasible.all(axis=1).any():
+                    continue
+                pre, goal = batch[feasible.all(axis=1).argmax()]
+            else:
+                pre, goal = batch[0]
+            return arm, [Action(arm, "move", target_pose=pre), Action(arm, "move", target_pose=goal),
+                         Action(arm, "open", target_gripper_pos=1.0)]
+        raise UnStableError(f"No reachable upright placement for {actor.get_name()}")
+
+    def _reachable_placement(self, arm_tag, target_pose, pre, goal):
+        """Where allowed, vary yaw around the placement point, keeping its height and tilt."""
+        center = transforms._toPose(target_pose).p
+        planner = getattr(self.robot, f"{arm_tag}_planner")
+        variants = []
+        for angle in [0, 0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.4, -1.4, np.pi]:
+            yaw = t3d.euler.euler2mat(0, 0, angle)
+            pair = []
+            for pose in (pre, goal):
+                point = center + yaw @ (pose[:3] - center)
+                rot = yaw @ t3d.quaternions.quat2mat(pose[3:])
+                pair.append(point.tolist() + t3d.quaternions.mat2quat(rot).tolist())
+            variants.append(pair)
+        # Rotate both poses about the object target, never about the wrist.
+        # Only use a small tilt for placements where the script permits it.
+        if self.task_name in self.robot.grasp_approach.get("tilt_tasks", ()):
+            for pitch in (0.20, -0.20, 0.4, -0.4):
+                tilt = t3d.euler.euler2mat(pitch, 0, 0)
+                for pair in variants[:ROTATE_NUM]:
+                    tilted = []
+                    for pose in pair:
+                        point = center + tilt @ (pose[:3] - center)
+                        rot = tilt @ t3d.quaternions.quat2mat(pose[3:])
+                        tilted.append(point.tolist() + t3d.quaternions.mat2quat(rot).tolist())
+                    variants.append(tilted)
+        for start in range(0, len(variants), ROTATE_NUM):
+            batch = variants[start:start + ROTATE_NUM]
+            feasible = []
+            for poses in zip(*batch):
+                tools = [self.robot._trans_from_gripper_to_endlink(pose, arm_tag) for pose in poses]
+                feasible.append(planner.reachable(tools))
+            for pair, first, second in zip(batch, *feasible):
+                if first and second:
+                    return pair
+        return pre, goal
 
     def place_actor(
         self,
@@ -1626,6 +1803,12 @@ class Base_Task(gym.Env):
                 execution_arm_tag=execution_arm_tag,
                 **args,
             )
+            approach = self.robot.grasp_approach
+            if approach and (args.get("constrain", "auto") != "align"
+                             or self.task_name in approach.get("free_yaw_tasks", ())):
+                place_pre_pose, place_pose = self._reachable_placement(
+                    execution_arm_tag, target_pose, place_pre_pose, place_pose
+                )
         else:
             place_pre_pose = [0, 0, 0, 0, 0, 0, 0]
             place_pose = [0, 0, 0, 0, 0, 0, 0]
@@ -1661,9 +1844,26 @@ class Base_Task(gym.Env):
             dir_vec = transforms._toPose(origin_pose).to_transformation_matrix()[:3, 0]
             dir_vec /= np.linalg.norm(dir_vec)
             displacement[:3] = -z * dir_vec
+        approach = self.robot.grasp_approach
+        if (approach and self.need_plan and self.plan_success and z > 0 and x == y == 0
+                and quat is None and getattr(self.robot, f"is_{arm_tag}_gripper_open")()):
+            # A retreat is free to bend away from a joint stop once the object is released.
+            planner = getattr(self.robot, f"{arm_tag}_planner")
+            offsets = [displacement[:3], [0, 0, z], [0, 0.5*z, 0.8*z], [0, -0.5*z, 0.8*z]]
+            poses = [(origin_pose[:3] + v).tolist() + origin_pose[3:].tolist() for v in offsets]
+            tools = [self.robot._trans_from_gripper_to_endlink(p, arm_tag) for p in poses]
+            for pose, valid in zip(poses, planner.reachable(tools)):
+                if valid:
+                    return arm_tag, [Action(arm_tag, "move", target_pose=pose)]
         origin_pose += displacement
         if quat is not None:
             origin_pose[3:] = quat
+        approach = self.robot.grasp_approach
+        if (approach and self.task_name in approach.get("hold_orientation_on_lift", ())
+                and move_axis == "world" and x == y == 0 and z > 0 and quat is None):
+            # Keep both handle grasps oriented throughout the lift.
+            return arm_tag, [Action(arm_tag, "move", target_pose=origin_pose,
+                                    constraint_pose=[1, 1, 1, 0, 0, 0])]
         return arm_tag, [Action(arm_tag, "move", target_pose=origin_pose)]
 
     def move_to_pose(
@@ -1701,6 +1901,15 @@ class Base_Task(gym.Env):
 
     # =========================================================== Control Robot ===========================================================
 
+    def _limit_grip(self, command, arm, index, joint_id):
+        # Cap the spring displacement at contact. Continue following the
+        # measured fingers as they settle, without forcing a full closure.
+        value = command["result"][index]
+        if joint_id is not None:
+            width = self.robot.left_entity.get_qpos()[joint_id]
+            value = max(value, (width - 0.003) / 0.05)
+        self.robot.set_gripper(value, arm, command["per_step"])
+
     def take_dense_action(self, control_seq, save_freq=-1):
         """
         control_seq:
@@ -1728,6 +1937,16 @@ class Base_Task(gym.Env):
         if right_gripper is not None:
             max_control_len = max(max_control_len, right_gripper["num_step"])
 
+        finger_ids = {"left": None, "right": None}
+        if self.robot_type == "origami-v2" and self.task_name in (
+            "place_bread_skillet", "place_bread_basket",
+            "place_cans_plasticbox", "place_a2b_left", "place_a2b_right",
+        ):
+            for side, command in (("left", left_gripper), ("right", right_gripper)):
+                if command is not None and command["per_step"] < 0:
+                    finger = getattr(self.robot, side + "_gripper")[0][0]
+                    finger_ids[side] = self.robot.left_active_joints.index(finger)
+
         for control_idx in range(max_control_len):
 
             if (left_arm is not None and control_idx < left_arm["position"].shape[0]):  # control left arm
@@ -1738,11 +1957,7 @@ class Base_Task(gym.Env):
                 )
 
             if left_gripper is not None and control_idx < left_gripper["num_step"]:
-                self.robot.set_gripper(
-                    left_gripper["result"][control_idx],
-                    "left",
-                    left_gripper["per_step"],
-                )  # TODO
+                self._limit_grip(left_gripper, "left", control_idx, finger_ids["left"])
 
             if (right_arm is not None and control_idx < right_arm["position"].shape[0]):  # control right arm
                 self.robot.set_arm_joints(
@@ -1752,11 +1967,7 @@ class Base_Task(gym.Env):
                 )
 
             if right_gripper is not None and control_idx < right_gripper["num_step"]:
-                self.robot.set_gripper(
-                    right_gripper["result"][control_idx],
-                    "right",
-                    right_gripper["per_step"],
-                )  # TODO
+                self._limit_grip(right_gripper, "right", control_idx, finger_ids["right"])
 
             self._step_scene()
 

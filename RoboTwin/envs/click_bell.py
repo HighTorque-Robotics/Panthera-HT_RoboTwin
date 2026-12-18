@@ -44,7 +44,20 @@ class click_bell(Base_Task):
         # Choose the arm based on the bell's side.
         arm_tag = ArmTag("right" if self.bell.get_pose().p[0] > 0 else "left")
 
-        if "panthera-6dof" in self.robot_type:
+        if self.robot_type == "origami-v2":
+            # Aim the closed fingertips at the button, then descend vertically.
+            point = np.array(self.bell.get_contact_point(0)[:3])
+            rotation = t3d.euler.euler2mat(0, 0.8, np.pi / 2 + (-0.35 if arm_tag == "left" else 0.35))
+            quat = t3d.quaternions.mat2quat(rotation).tolist()
+            bias = getattr(self.robot, f"{arm_tag}_gripper_bias")
+            press = point - (0.12 - bias) * rotation[:, 0]
+            above = (press + [0, 0, 0.04]).tolist() + quat
+            self.move(self.close_gripper(arm_tag))
+            self.move(self.move_to_pose(arm_tag, above))
+            self.move(self.move_to_pose(arm_tag, press.tolist() + quat))
+            self.check_success()
+            self.move(self.move_to_pose(arm_tag, above))
+        elif "panthera-6dof" in self.robot_type:
             contact_point = np.array(self.bell.get_contact_point(0)[:3], dtype=np.float64)
             press_rotation = t3d.quaternions.quat2mat(self.PANTHERA_PRESS_QUAT)
             press_pose = contact_point - press_rotation @ np.array(

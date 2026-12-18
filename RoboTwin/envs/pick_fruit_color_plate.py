@@ -224,6 +224,8 @@ class pick_fruit_color_plate(RecordedHomeMixin, Base_Task):
     def _resolve_arm(self):
         if self.single_arm_mode:
             return ArmTag("left")
+        if self.robot_type == "origami-v2":
+            return ArmTag("right" if self.target_fruit.get_pose().p[0] > 0 else "left")
         plate_x = self.target_plate.get_pose().p[0]
         return ArmTag("right" if plate_x > 0 else "left")
 
@@ -395,8 +397,41 @@ class pick_fruit_color_plate(RecordedHomeMixin, Base_Task):
             raise UnStableError("Fruit bottom is outside the target plate")
         return float(bottom[2] - (a[:, 2] + u*e[:, 2] + v*f[:, 2])[valid].max())
 
+    def _origami_center_grasp(self, arm):
+        # Near the midline, enter from the plate side so the carrying wrist
+        # need not reach across the torso. Score both open fingers along entry.
+        center = np.asarray(self.target_fruit.get_contact_point(0)[:3])
+        others = [name for name in self.fruits if name != self.target_fruit_name]
+        obstacles = np.array([self.fruits[name].get_pose().p[:2] for name in others])
+        widths = np.array([FRUIT_WIDTH_M[name] for name in others])
+        frames = []
+        for yaw in np.deg2rad([152, 160, 168]):
+            frame = t3d.euler.euler2mat(0, 0.94, yaw if arm == "right" else np.pi - yaw)
+            points = [center[:2] - d * frame[:2, 0] + side * frame[:2, 1]
+                      for d in (0., 0.05, 0.10) for side in (-0.05, 0.05)]
+            distances = np.linalg.norm(np.array(points)[:, None] - obstacles, axis=2)
+            clearance = (distances / widths).min()
+            frames.append((clearance, frame))
+        frame = max(frames, key=lambda option: option[0])[1]
+        bias = getattr(self.robot, f"{arm}_gripper_bias")
+
+        def pose(distance):
+            wrist = center - (0.12 - bias + distance) * frame[:, 0]
+            return wrist.tolist() + mat2quat(frame).tolist()
+
+        return arm, [
+            Action(arm, "move", target_pose=pose(0.10)),
+            Action(arm, "move", target_pose=pose(-0.002), constraint_pose=[1, 1, 1, 0, 0, 0]),
+            Action(arm, "close", target_gripper_pos=0.15),
+        ]
+
     def play_once(self):
         arm_tag = self._resolve_arm()
+        center_pick = (self.robot_type == "origami-v2" and not self.single_arm_mode
+                       and abs(self.target_fruit.get_pose().p[0]) < 0.06
+                       and self.target_fruit_name != "strawberry")
+        if center_pick:
+            arm_tag = ArmTag("right" if self.target_plate.get_pose().p[0] > 0 else "left")
         self._transfer_phase = "grasp"
         self._plate_contact_guard = _CollectionContactGuard(self)
         self.add_physics_step_observer(self._plate_contact_guard)
@@ -410,8 +445,11 @@ class pick_fruit_color_plate(RecordedHomeMixin, Base_Task):
             # Keep a small commanded opening on the strawberry to limit spin
             # from squeezing the small rigid body between both fingertips.
             opening = 0.30 if self.target_fruit_name == "strawberry" else 0.0
-            self.move(self.grasp_actor(self.target_fruit, arm_tag=arm_tag,
-                                       pre_grasp_dis=standoff, grasp_dis=depth, gripper_pos=opening))
+            if center_pick:
+                self.move(self._origami_center_grasp(arm_tag))
+            else:
+                self.move(self.grasp_actor(self.target_fruit, arm_tag=arm_tag,
+                                           pre_grasp_dis=standoff, grasp_dis=depth, gripper_pos=opening))
             if not self.plan_success:
                 raise UnStableError("Could not plan the target-fruit grasp")
 
@@ -421,6 +459,9 @@ class pick_fruit_color_plate(RecordedHomeMixin, Base_Task):
             paths = getattr(self, str(arm_tag) + '_joint_path')
             if self.need_plan:
                 wrist_z, via = self._direct_transfer_height(current_ee), None
+                if center_pick:
+                    # Reserve tracking headroom under the measured lift budget.
+                    wrist_z = min(wrist_z, current_ee[2] + lift_budget(self.target_fruit_name) - 0.016)
             else:
                 # The lift segment records the planning decision. Never infer a
                 # different segment count from slightly different replay poses.
@@ -443,6 +484,15 @@ class pick_fruit_color_plate(RecordedHomeMixin, Base_Task):
 
             plate_pos = np.asarray(self.target_plate.get_pose().p, dtype=np.float64)
             self._transfer_phase = "transit"
+            if center_pick:
+                # Recenter on the measured fruit position after each short leg.
+                for remaining in (4, 3, 2):
+                    ee = np.asarray(self.get_arm_pose(arm_tag), dtype=np.float64)
+                    ee[:2] += (plate_pos[:2] - self.target_fruit.get_pose().p[:2]) / remaining
+                    self.move((arm_tag, [Action(arm_tag, "move", target_pose=ee,
+                                                constraint_pose=[1, 1, 1, 0, 0, 0])]))
+                    if not self.plan_success:
+                        raise UnStableError("Could not plan a fruit transfer segment")
             if via is not None:  # Only legacy recordings contain an intermediate waypoint.
                 detour = np.array(self.get_arm_pose(arm_tag), dtype=np.float64)
                 detour[:2] += np.asarray(via) - self.target_fruit.get_pose().p[:2]

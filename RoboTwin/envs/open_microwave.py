@@ -28,8 +28,41 @@ class open_microwave(Base_Task):
         self.add_prohibit_area(self.microwave)
         self.prohibited_area.append([-0.25, -0.25, 0.25, 0.1])
 
+    def _origami_open(self, arm):
+        # Track the handle in the hinge frame instead of switching contact
+        # annotations while pulling. The door opens clockwise in world XY.
+        for depth in (0.004, 0.012, 0.018):
+            try:
+                grasp = self.grasp_actor(self.microwave, arm, contact_point_id=0,
+                                         pre_grasp_dis=0.055, grasp_dis=depth)
+                break
+            except UnStableError:
+                if depth == 0.018:
+                    raise
+        self.move(grasp)
+        joint = next(j for j in self.microwave.actor.get_joints() if j.name == "joint_0")
+        parent = joint.get_parent_link().entity.pose
+        hinge = (parent * joint.get_pose_in_parent()).p
+        ee = self.get_arm_pose(arm)
+        frame = t3d.quaternions.quat2mat(ee[3:])
+        for angle in np.arange(0.125, 1.26, 0.125):
+            if not self.plan_success or self.check_success():
+                break
+            turn = t3d.euler.euler2mat(0, 0, -angle)
+            pos = hinge + turn @ (ee[:3] - hinge)
+            quat = t3d.quaternions.mat2quat(turn @ frame)
+            self.move(self.move_to_pose(arm, np.r_[pos, quat]))
+            if self.microwave.get_qpos()[0] < angle - 0.10:
+                # The handle has escaped the fingers. Stop before sweeping the door.
+                break
+
     def play_once(self):
         arm_tag = ArmTag("left")
+
+        if self.robot_type == "origami-v2":
+            self._origami_open(arm_tag)
+            self.info["info"] = {"{A}": f"{self.model_name}/base{self.model_id}", "{a}": str(arm_tag)}
+            return self.info
 
         # Grasp the microwave with pre-grasp displacement
         # Avoid Panthera's implicit -0.02 m replacement for a literal zero;
@@ -70,7 +103,7 @@ class open_microwave(Base_Task):
             position = rotation @ (np.asarray(base_pose[:3]) - hinge_origin) + hinge_origin
             return position.tolist() + list(base_pose[3:])
 
-        if selected is not None:
+        if selected is not None and (self.robot_type != "origami-v2" or selected[1] is not None):
             base_pose = selected[1]
             if self.arm_mode == "single":
                 angle_schedule = [0.2, 0.4, 0.6, 0.8, 1.0]
@@ -87,7 +120,8 @@ class open_microwave(Base_Task):
                         arm_tag,
                         "move",
                         target_pose=hinge_arc_pose(base_pose, angle),
-                        constraint_pose=[1, 1, 1, 0, 0, 0],
+                        # The handle deflects the wrist between arc waypoints.
+                        constraint_pose=None if self.robot_type == "origami-v2" else [1, 1, 1, 0, 0, 0],
                     )],
                 ))
                 if not self.plan_success or self.check_success(target=0.6):
