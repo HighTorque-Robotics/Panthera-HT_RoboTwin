@@ -37,6 +37,20 @@ parent_directory = os.path.dirname(current_file_path)
 PANTHERA_DEFAULT_GRASP_DIS = -0.02
 
 
+def _natural_light(color):
+    tint = np.random.uniform(-0.06, 0.06)
+    scale = np.random.uniform(0.4, 1.15)
+    return (np.asarray(color) * [1 + tint, 1, 1 - tint] * scale).tolist()
+
+
+def _dark_table_material():
+    # Calibrated to real manual-exposure black tablecloth on both D435I top & D405 wrist (sRGB ~35-63).
+    gray = np.random.uniform(0.016, 0.038)
+    return sapien.render.RenderMaterial(
+        base_color=[gray, gray, gray, 1], metallic=0.0, roughness=np.random.uniform(0.48, 0.65)
+    )
+
+
 class Base_Task(gym.Env):
 
     def __init__(self):
@@ -87,11 +101,16 @@ class Base_Task(gym.Env):
         self.random_background = random_setting.get("random_background", False)
         self.cluttered_table = random_setting.get("cluttered_table", False)
         self.clean_background_rate = random_setting.get("clean_background_rate", 1)
+        self.dark_table_rate = random_setting.get("dark_table_rate", 0.0)
         self.random_head_camera_dis = random_setting.get("random_head_camera_dis", 0)
+        self.random_head_camera_rot_deg = float(random_setting.get("random_head_camera_rot_deg", 0.0))
         self.random_table_height = random_setting.get("random_table_height", 0)
         self.random_light = random_setting.get("random_light", False)
+        self.natural_light_only = self.random_light and random_setting.get("natural_light_only", False)
         self.crazy_random_light_rate = random_setting.get("crazy_random_light_rate", 0)
-        self.crazy_random_light = (0 if not self.random_light else np.random.rand() < self.crazy_random_light_rate)
+        self.crazy_random_light = (
+            self.random_light and not self.natural_light_only and np.random.rand() < self.crazy_random_light_rate
+        )
         self.random_embodiment = random_setting.get("random_embodiment", False)  # TODO
 
         self.file_path = []
@@ -256,28 +275,29 @@ class Base_Task(gym.Env):
             kwargs.get("restitution", 0),
         )
         # give some white ambient light of moderate intensity
-        self.scene.set_ambient_light(kwargs.get("ambient_light", [0.5, 0.5, 0.5]))
+        ambient = kwargs.get("ambient_light", [0.5, 0.5, 0.5])
+        self.scene.set_ambient_light(_natural_light(ambient) if self.natural_light_only else ambient)
         # default enable shadow unless specified otherwise
         shadow = kwargs.get("shadow", True)
         # default spotlight angle and intensity
         direction_lights = kwargs.get("direction_lights", [[[0, 0.5, -1], [0.5, 0.5, 0.5]]])
         self.direction_light_lst = []
-        for direction_light in direction_lights:
-            if self.random_light:
-                direction_light[1] = [
-                    np.random.rand(),
-                    np.random.rand(),
-                    np.random.rand(),
-                ]
+        for direction, color in direction_lights:
+            if self.natural_light_only:
+                color = _natural_light(color)
+            elif self.random_light:
+                color = np.random.rand(3).tolist()
             self.direction_light_lst.append(
-                self.scene.add_directional_light(direction_light[0], direction_light[1], shadow=shadow))
+                self.scene.add_directional_light(direction, color, shadow=shadow))
         # default point lights position and intensity
         point_lights = kwargs.get("point_lights", [[[1, 0, 1.8], [1, 1, 1]], [[-1, 0, 1.8], [1, 1, 1]]])
         self.point_light_lst = []
-        for point_light in point_lights:
-            if self.random_light:
-                point_light[1] = [np.random.rand(), np.random.rand(), np.random.rand()]
-            self.point_light_lst.append(self.scene.add_point_light(point_light[0], point_light[1], shadow=shadow))
+        for position, color in point_lights:
+            if self.natural_light_only:
+                color = _natural_light(color)
+            elif self.random_light:
+                color = np.random.rand(3).tolist()
+            self.point_light_lst.append(self.scene.add_point_light(position, color, shadow=shadow))
 
         # initialize viewer with camera position and orientation
         if self.render_freq:
@@ -294,7 +314,7 @@ class Base_Task(gym.Env):
                 y=kwargs.get("camera_rpy_y", 2.45),
             )
 
-    def create_table_and_wall(self, table_xy_bias=[0, 0], table_height=0.74):
+    def create_table_and_wall(self, table_xy_bias=[0, 0], table_height=0.74, table_length=1.2, table_width=0.7):
         self.table_xy_bias = table_xy_bias
         wall_texture, table_texture = None, None
         table_height += self.table_z_bias
@@ -329,15 +349,20 @@ class Base_Task(gym.Env):
             is_static=True,
         )
 
+        tabletop_material = None
+        if self.random_background and self.dark_table_rate > 0 and np.random.rand() < self.dark_table_rate:
+            self.table_texture = None
+            tabletop_material = _dark_table_material()
         self.table = create_table(
             self.scene,
             sapien.Pose(p=[table_xy_bias[0], table_xy_bias[1], table_height]),
-            length=1.2,
-            width=0.7,
+            length=table_length,
+            width=table_width,
             height=table_height,
             thickness=0.05,
             is_static=True,
             texture_id=self.table_texture,
+            tabletop_material=tabletop_material,
         )
 
     def get_cluttered_table(self, cluttered_numbers=10, xlim=[-0.59, 0.59], ylim=[-0.34, 0.34], zlim=[0.741]):
@@ -427,6 +452,7 @@ class Base_Task(gym.Env):
         self.cameras = Camera(
             bias=self.table_z_bias,
             random_head_camera_dis=self.random_head_camera_dis,
+            random_head_camera_rot_deg=self.random_head_camera_rot_deg,
             **kwags,
         )
         self.cameras.load_camera(self.scene)

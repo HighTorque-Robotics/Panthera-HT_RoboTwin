@@ -346,6 +346,7 @@ def create_table(
         name="table",
         is_static=True,
         texture_id=None,
+        tabletop_material=None,
 ) -> sapien.Entity:
     """Create a table with specified dimensions."""
     scene, pose = preprocess(scene, pose)
@@ -365,8 +366,9 @@ def create_table(
         material=scene.default_physical_material,
     )
 
-    # Add texture
-    if texture_id is not None:
+    if tabletop_material is not None:
+        builder.add_box_visual(pose=tabletop_pose, half_size=tabletop_half_size, material=tabletop_material)
+    elif texture_id is not None:
 
         # test for both .png and .jpg
         texturepath = f"./assets/background_texture/{texture_id}.png"
@@ -524,6 +526,7 @@ def create_actor(
         convex=False,
         is_static=False,
         model_id=0,
+        visual_material=None,
 ) -> Actor:
     owner = scene
     _record_asset_tree(owner, Path("assets/objects") / modelname)
@@ -572,7 +575,7 @@ def create_actor(
             scale=scale,
         )
 
-    builder.add_visual_from_file(filename=str(visual_file), scale=scale)
+    builder.add_visual_from_file(filename=str(visual_file), scale=scale, material=visual_material)
     mesh = builder.build(name=modelname)
     mesh.set_name(modelname)
     mesh.set_pose(pose)

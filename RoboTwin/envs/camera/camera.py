@@ -58,7 +58,7 @@ class Camera:
             print(f"Color readback verified pixel-exact: {camera.name}", flush=True)
         return rgba
 
-    def __init__(self, bias=0, random_head_camera_dis=0, **kwags):
+    def __init__(self, bias=0, random_head_camera_dis=0, random_head_camera_rot_deg=0.0, **kwags):
         """ """
         self.pcd_crop = kwags.get("pcd_crop", False)
         self.pcd_down_sample_num = kwags.get("pcd_down_sample_num", 0)
@@ -66,6 +66,7 @@ class Camera:
         self.pcd_crop_bbox[0][2] += bias
         self.table_z_bias = bias
         self.random_head_camera_dis = random_head_camera_dis
+        self.random_head_camera_rot_deg = float(random_head_camera_rot_deg)
         self.single_arm_mode = kwags.get("arm_mode") == "single"
 
         self.static_camera_config = []
@@ -74,6 +75,7 @@ class Camera:
 
         self.collect_head_camera = kwags["camera"].get("collect_head_camera", True)
         self.collect_wrist_camera = kwags["camera"].get("collect_wrist_camera", True)
+        self.head_camera_pose = kwags["camera"].get("head_camera_pose")
 
         # embodiment = kwags.get('embodiment')
         # embodiment_config_path = os.path.join(CONFIGS_PATH, '_embodiment_config.yml')
@@ -106,20 +108,43 @@ class Camera:
         # sensor_mount_actor = scene.create_actor_builder().build_kinematic()
 
         # camera_args = get_camera_config()
-        def create_camera(camera_info, random_head_camera_dis=0):
+        def create_camera(camera_info, random_head_camera_dis=0, random_head_camera_rot_deg=0.0):
             if camera_info["type"] not in camera_args.keys():
                 raise ValueError(f"Camera type {camera_info['type']} not supported")
 
             camera_config = camera_args[camera_info["type"]]
-            cam_pos = np.array(camera_info["position"])
-            vector = np.random.randn(3)
-            random_dir = vector / np.linalg.norm(vector)
-            cam_pos = cam_pos + random_dir * np.random.uniform(low=0, high=random_head_camera_dis)
-            cam_forward = np.array(camera_info["forward"]) / np.linalg.norm(np.array(camera_info["forward"]))
-            cam_left = np.array(camera_info["left"]) / np.linalg.norm(np.array(camera_info["left"]))
+            cam_pos = np.array(camera_info["position"], dtype=np.float64)
+            if random_head_camera_dis > 0:
+                vector = np.random.randn(3)
+                norm = np.linalg.norm(vector)
+                if norm > 1e-12:
+                    cam_pos = cam_pos + (vector / norm) * np.random.uniform(low=0, high=random_head_camera_dis)
+
+            raw_forward = np.array(camera_info["forward"], dtype=np.float64)
+            fwd_norm = np.linalg.norm(raw_forward)
+            if fwd_norm < 1e-8:
+                raise ValueError("Camera forward vector must be non-zero")
+            cam_forward = raw_forward / fwd_norm
+
+            raw_left = np.array(camera_info["left"], dtype=np.float64)
+            # Gram-Schmidt orthonormalize left against forward so mat44[:3, :3] is always SO(3).
+            cam_left = raw_left - np.dot(raw_left, cam_forward) * cam_forward
+            left_norm = np.linalg.norm(cam_left)
+            if left_norm < 1e-6:
+                raise ValueError("Camera left vector must not be collinear with forward")
+            cam_left = cam_left / left_norm
             up = np.cross(cam_forward, cam_left)
+            rot = np.stack([cam_forward, cam_left, up], axis=1)
+
+            if random_head_camera_rot_deg > 0:
+                axis = np.random.randn(3)
+                axis_norm = np.linalg.norm(axis)
+                if axis_norm > 1e-12:
+                    angle = np.deg2rad(np.random.uniform(0.0, random_head_camera_rot_deg))
+                    rot = t3d.axangles.axangle2mat(axis / axis_norm, angle) @ rot
+
             mat44 = np.eye(4)
-            mat44[:3, :3] = np.stack([cam_forward, cam_left, up], axis=1)
+            mat44[:3, :3] = rot
             mat44[:3, 3] = cam_pos
 
             # ========================= sensor camera =========================
@@ -197,22 +222,30 @@ class Camera:
         # self.static_sensor_camera_list = []
         self.static_camera_name = []
         # static camera list
-        for i, camera_info in enumerate(self.static_camera_info_list):
-            if camera_info.get("forward") == None:
+        for i, raw_camera_info in enumerate(self.static_camera_info_list):
+            camera_info = dict(raw_camera_info)
+            if camera_info["name"] == "head_camera" and self.head_camera_pose:
+                camera_info.update(self.head_camera_pose)
+                if "left" not in self.head_camera_pose:
+                    camera_info["left"] = None
+            if camera_info.get("forward") is None:
                 camera_info["forward"] = (-1 * np.array(camera_info["position"])).tolist()
-            if camera_info.get("left") == None:
-                camera_info["left"] = [
-                    -camera_info["forward"][1],
-                    camera_info["forward"][0],
-                ] + [0]
+            if camera_info.get("left") is None:
+                horiz_left = np.array([-camera_info["forward"][1], camera_info["forward"][0], 0.0], dtype=np.float64)
+                if np.linalg.norm(horiz_left) < 1e-6:
+                    horiz_left = np.array([-1.0, 0.0, 0.0], dtype=np.float64)
+                camera_info["left"] = horiz_left.tolist()
 
             if camera_info["name"] == "head_camera":
                 if self.collect_head_camera:
                     self.head_camera_id = i
                     camera_info["type"] = self.head_camera_type
                     # camera, sensor_camera, camera_config = create_camera(camera_info)
-                    camera, camera_config = create_camera(camera_info,
-                                                          random_head_camera_dis=self.random_head_camera_dis)
+                    camera, camera_config = create_camera(
+                        camera_info,
+                        random_head_camera_dis=self.random_head_camera_dis,
+                        random_head_camera_rot_deg=self.random_head_camera_rot_deg,
+                    )
                     self.static_camera_list.append(camera)
                     self.static_camera_name.append(camera_info["name"])
                     # self.static_sensor_camera_list.append(sensor_camera)

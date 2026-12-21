@@ -5,6 +5,8 @@ from .utils.create_actor import UnStableError
 
 
 class RecordedHomeMixin:
+    home_atol = 0.01
+
     def _return_home(self, arm_tag):
         # Store this joint-space segment alongside the Cartesian planner paths.
         # Returning by end-effector pose alone does not guarantee joint zeros.
@@ -37,11 +39,12 @@ class RecordedHomeMixin:
         control[side + "_arm"] = segment
         self.take_dense_action(control)
 
-    def _at_home(self):
+    def _at_home(self, atol=None):
+        tol = self.home_atol if atol is None else atol
         sides = ("left",) if self.single_arm_mode else ("left", "right")
         for side in sides:
             home = np.asarray(getattr(self.robot, side + "_homestate"))
             actual = getattr(self.robot, f"get_{side}_arm_real_jointState")()[:-1]
-            if not np.allclose(actual, home, atol=0.01, rtol=0):
+            if not np.allclose(actual, home, atol=tol, rtol=0):
                 return False
         return True
