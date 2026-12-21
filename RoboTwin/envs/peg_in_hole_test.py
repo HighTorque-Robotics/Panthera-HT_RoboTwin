@@ -862,3 +862,42 @@ def test_peg_extended_black_tabletop_and_base_plate(cpu_scene, cpu_material, mon
     assert body is None or len(body.get_collision_shapes()) == 0
     assert boxes[-1]["half_size"] == [0.065, 0.065, 0.005]
 
+
+def test_peg_home_atol_distinguishes_collect_and_eval_mode():
+    from envs._recorded_home import RecordedHomeMixin
+
+    task = peg_in_hole()
+    task.single_arm_mode = True
+    err = [0.0]
+    task.robot = SimpleNamespace(
+        left_homestate=[0.0] * 6,
+        get_left_arm_real_jointState=lambda: [err[0], 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+    )
+
+    # Collection mode keeps strict 0.01 rad tolerance.
+    task.eval_mode = False
+    err[0] = 0.009
+    assert task._at_home() is True
+    err[0] = 0.015
+    assert task._at_home() is False
+
+    # Policy eval mode allows up to 0.08 rad (~4.6 deg), still rejecting larger offsets.
+    task.eval_mode = True
+    for val in (0.0167, 0.0252, 0.0523, 0.079):
+        err[0] = val
+        assert task._at_home() is True
+    err[0] = 0.081
+    assert task._at_home() is False
+    # Explicit override still works in eval_mode.
+    err[0] = 0.015
+    assert task._at_home(atol=0.01) is False
+
+    # Other RecordedHomeMixin subclasses retain the 0.01 rad default even in eval_mode.
+    class _OtherTask(RecordedHomeMixin):
+        single_arm_mode = True
+        eval_mode = True
+        robot = task.robot
+
+    other = _OtherTask()
+    err[0] = 0.015
+    assert other._at_home() is False

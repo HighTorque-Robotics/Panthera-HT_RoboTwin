@@ -82,6 +82,14 @@ class peg_in_hole(RecordedHomeMixin, Base_Task):
     # Goal-frame constraints. Tool X points down, tool Y is the jaw axis.
     _vertical_constraint = [1, 1, 1, 0, 1, 1]
     _horizontal_constraint = [1, 1, 1, 1, 0, 0]
+    # Keep strict 0.01 rad settling for scripted collection; allow ~4.6 deg steady-state
+    # tracking error during closed-loop policy evaluation.
+    _collect_home_atol = 0.01
+    _eval_home_atol = 0.08
+
+    @property
+    def home_atol(self):
+        return self._eval_home_atol if getattr(self, "eval_mode", False) else self._collect_home_atol
 
     def setup_demo(self, **kwargs):
         if kwargs.get("arm_mode") != "single":
